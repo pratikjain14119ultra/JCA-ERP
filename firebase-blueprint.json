@@ -1,0 +1,104 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User profile and authentication identity record",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID" },
+        "displayName": { "type": "string", "description": "User display name" },
+        "email": { "type": "string", "description": "User email address" },
+        "photoURL": { "type": "string", "description": "Avatar photo URL" },
+        "role": { "type": "string", "description": "User ERP access role", "enum": ["admin", "super_admin", "manager", "staff"] },
+        "createdAt": { "type": "string", "description": "Account creation timestamp" },
+        "lastLoginAt": { "type": "string", "description": "Last login timestamp" }
+      },
+      "required": ["uid", "email"]
+    },
+    "UserBill": {
+      "title": "UserBill",
+      "description": "Packaging sales or purchase bill document persisted in Firestore",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique bill identifier" },
+        "billNumber": { "type": "string", "description": "Bill or invoice number" },
+        "date": { "type": "string", "description": "Invoice date YYYY-MM-DD" },
+        "customerName": { "type": "string", "description": "Customer party name" },
+        "manufacturerName": { "type": "string", "description": "Manufacturer supplier name" },
+        "totalSaleAmount": { "type": "number", "description": "Total customer sales amount in INR" },
+        "totalCostAmount": { "type": "number", "description": "Total manufacturer cost in INR" },
+        "netProfit": { "type": "number", "description": "Gross net profit in INR" },
+        "customerPaymentStatus": { "type": "string", "description": "Payment status", "enum": ["unpaid", "partially_paid", "fully_paid", "overdue"] },
+        "orderStatus": { "type": "string", "description": "Production and delivery status" },
+        "updatedAt": { "type": "string", "description": "Timestamp of last edit" }
+      },
+      "required": ["id", "billNumber", "totalSaleAmount"]
+    },
+    "UserParty": {
+      "title": "UserParty",
+      "description": "Customer or supplier party record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Party unique ID" },
+        "name": { "type": "string", "description": "Party business name" },
+        "type": { "type": "string", "description": "Customer or manufacturer type", "enum": ["customer", "manufacturer"] },
+        "city": { "type": "string", "description": "City location" },
+        "phone": { "type": "string", "description": "Contact or WhatsApp phone number" },
+        "gstin": { "type": "string", "description": "GSTIN identification number" },
+        "updatedAt": { "type": "string", "description": "Timestamp of last edit" }
+      },
+      "required": ["id", "name", "type"]
+    },
+    "UserInventoryItem": {
+      "title": "UserInventoryItem",
+      "description": "Warehouse raw material or packaging stock record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Inventory item ID" },
+        "name": { "type": "string", "description": "Item description" },
+        "category": { "type": "string", "description": "Item category" },
+        "currentStockBuyUnit": { "type": "number", "description": "Stock in Kilograms" },
+        "currentStockSellUnit": { "type": "number", "description": "Stock in Pieces" },
+        "minAlertThreshold": { "type": "number", "description": "Minimum alert reorder threshold" },
+        "updatedAt": { "type": "string", "description": "Timestamp of last edit" }
+      },
+      "required": ["id", "name"]
+    },
+    "UserExpense": {
+      "title": "UserExpense",
+      "description": "Operating overhead or factory expense voucher",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Expense ID" },
+        "title": { "type": "string", "description": "Expense title or vendor" },
+        "category": { "type": "string", "description": "Category e.g. Factory, Logistics, Spares" },
+        "amount": { "type": "number", "description": "Amount in INR" },
+        "date": { "type": "string", "description": "Date YYYY-MM-DD" },
+        "paymentMode": { "type": "string", "description": "Payment mode" }
+      },
+      "required": ["id", "amount", "date"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "Authenticated user profile document"
+    },
+    "/users/{userId}/bills/{billId}": {
+      "schema": "UserBill",
+      "description": "User's packaging sales and purchase bills"
+    },
+    "/users/{userId}/parties/{partyId}": {
+      "schema": "UserParty",
+      "description": "User's customer and supplier ledgers"
+    },
+    "/users/{userId}/inventory/{itemId}": {
+      "schema": "UserInventoryItem",
+      "description": "User's warehouse stock inventory"
+    },
+    "/users/{userId}/expenses/{expenseId}": {
+      "schema": "UserExpense",
+      "description": "User's factory operating expenses"
+    }
+  }
+}

@@ -1,0 +1,69 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Global Safety Net: Default-deny all operations
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Helper functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Connection validation test endpoint
+    match /test/{docId} {
+      allow read: if isSignedIn();
+    }
+
+    // User Profile Document
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false; // PII protection: no listing user accounts
+      allow create: if isOwner(userId) && isValidId(userId);
+      allow update: if isOwner(userId) && isValidId(userId);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // User Scoped Invoices & Bills
+      match /bills/{billId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(billId);
+        allow update: if isOwner(userId) && isValidId(billId);
+        allow delete: if isOwner(userId) && isValidId(billId);
+      }
+
+      // User Scoped Parties (Customers & Manufacturers)
+      match /parties/{partyId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(partyId);
+        allow update: if isOwner(userId) && isValidId(partyId);
+        allow delete: if isOwner(userId) && isValidId(partyId);
+      }
+
+      // User Scoped Inventory
+      match /inventory/{itemId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(itemId);
+        allow update: if isOwner(userId) && isValidId(itemId);
+        allow delete: if isOwner(userId) && isValidId(itemId);
+      }
+
+      // User Scoped Expenses
+      match /expenses/{expenseId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(expenseId);
+        allow update: if isOwner(userId) && isValidId(expenseId);
+        allow delete: if isOwner(userId) && isValidId(expenseId);
+      }
+    }
+  }
+}

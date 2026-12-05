@@ -1,0 +1,11 @@
+{
+  "name": "Remix Jainam Packwell Business Software",
+  "description": "Comprehensive ERP with bill costing, customer & manufacturer ledgers, WhatsApp reminders, Bank Statement Importer, Admin Control Hub with Activity Logs, Role-Based Access Control, Admin Lock PIN, and non-destructive OTA updates.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

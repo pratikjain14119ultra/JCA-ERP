@@ -1,0 +1,598 @@
+export type UnitType = 'kg' | 'pcs';
+
+export type TaxType = 'gst' | 'non_gst';
+
+export type PaymentMode = 'bank_transfer' | 'qr_code' | 'cash' | 'cheque';
+
+export type OrderStatus = 'pending' | 'in_production' | 'dispatched' | 'delivered' | 'completed' | 'cancelled';
+
+export type BillPaymentStatus = 'unpaid' | 'partially_paid' | 'fully_paid' | 'overdue';
+
+export interface LineItem {
+  id: string;
+  description: string;
+  buyUnit: UnitType;
+  sellUnit: UnitType;
+  buyQty: number; // e.g. 50 kg
+  sellQty: number; // e.g. 1000 pcs
+  conversionFactor: number; // 1 buyUnit = X sellUnit (e.g. 1 kg = 20 pcs)
+  
+  // Material Specs for Packaging
+  bagSize?: string; // e.g. "16x24x300", "7x9"
+  micronGauge?: string; // e.g. "235", "300"
+  materialType?: string; // e.g. "HM", "LD", "2L - Pouch"
+  dyeCode?: string; // e.g. "P-1", "P-9", "P-21", "Master"
+  
+  // Stock Fulfillment Origin
+  isFromOldStock?: boolean; // True if fulfilled from existing/old opening stock instead of new mfg order
+  inventoryItemId?: string; // ID of linked warehouse stock item
+
+  // Customer Sale details
+  sellRate: number; // rate per sellUnit
+  sellAmount: number; // sellQty * sellRate
+  
+  // Manufacturer Costing details
+  buyRate: number; // rate per buyUnit
+  buyAmount: number; // buyQty * buyRate
+}
+
+export interface DocumentAttachment {
+  id: string;
+  name: string;
+  url: string; // Base64 data URL or file URL
+  capturedAt: string;
+  sizeBytes?: number;
+  fileType?: string; // e.g. 'image/jpeg', 'image/png', 'application/pdf'
+  notes?: string;
+}
+
+export interface CustomerPayment {
+  id: string;
+  date: string;
+  amount: number;
+  mode: PaymentMode;
+  referenceNo?: string;
+  notes?: string;
+}
+
+export interface ManufacturerPayment {
+  id: string;
+  date: string;
+  amount: number;
+  mode: PaymentMode; // e.g. QR code vs Bank
+  referenceNo?: string;
+  notes?: string;
+}
+
+export interface BillQuickNote {
+  id: string;
+  text: string;
+  createdAt: string;
+  author?: string;
+}
+
+export interface PrintLogEntry {
+  id: string;
+  timestamp: string;
+  format: 'A4' | 'A5';
+  printedBy?: string;
+  notes?: string;
+}
+
+export interface Bill {
+  id: string;
+  masterRefNo?: string; // Unified serial e.g. JP-2627-001 across both GST & Non-GST
+  billNumber: string; // e.g. GST/26-27/001 or EST/2026/001
+  date: string;
+  dueDate: string;
+  
+  // Dispatch & Transport details
+  transportName?: string; // e.g. "Shreeji Transport", "Balaji Freight"
+  lrNumber?: string; // Transport LR / Bilty Number
+  dispatchDate?: string;
+  
+  // Stereo / Printing Dye Charges
+  stereoDyeCost?: number; // Cost paid to dye maker
+  stereoDyeSale?: number; // Charged to customer
+  dyeCode?: string; // e.g. "P-1", "P-9", "P-21", "Master"
+  
+  // Linked Sale <-> Purchase Bills (Many-to-Many connection)
+  linkedPurchaseBillIds?: string[]; // IDs of connected Manufacturer Purchase Bills
+  linkedSaleBillIds?: string[]; // IDs of connected Customer Sale Bills
+  
+  // Customer Details
+  customerId: string;
+  customerName: string;
+  customerCity?: string; // e.g. "Valsad", "Vyara", "Chikhli", "Navsari"
+  customerAddress?: string; // Full billing/dispatch address
+  customerEmail?: string; // Official Email ID
+  customerWhatsapp?: string; // WhatsApp numbers (can be multiple)
+  customerGstin?: string; // GST Identification Number
+  customerTaxType: TaxType; // GST or Non-GST
+  customerCreditLimit?: number; // Credit limit threshold in ₹ set for customer
+  
+  // Manufacturer Details
+  manufacturerId: string;
+  manufacturerName: string;
+  manufacturerShortName?: string; // Short code e.g. "BLJ", "JP", "SHREE" connected to mfg ledger
+  manufacturerCity?: string;
+  manufacturerGstin?: string;
+  manufacturerTaxType: TaxType; // GST (Bank) or Non-GST (Direct QR)
+  
+  // Line Items
+  items: LineItem[];
+  
+  // Totals
+  subtotalSale: number;
+  gstAmountSale: number;
+  totalSaleAmount: number;
+  
+  subtotalCost: number;
+  gstAmountCost: number;
+  totalCostAmount: number;
+  
+  // Profit & Loss calculation
+  netProfit: number; // totalSaleAmount - totalCostAmount
+  profitMarginPercent: number;
+  
+  // Statuses
+  orderStatus: OrderStatus;
+  category?: string; // Product category tag e.g. "HM-HDPE", "Printed Poly", "LDPE", "Laminated Pouch", "PP Bags"
+  
+  // Payments from Customer
+  customerPaidAmount: number;
+  customerBalanceDue: number;
+  customerPaymentStatus: BillPaymentStatus;
+  customerPayments: CustomerPayment[];
+  
+  // Payments to Manufacturer
+  manufacturerPaidAmount: number;
+  manufacturerBalanceDue: number;
+  manufacturerPaymentStatus: BillPaymentStatus;
+  manufacturerPayments: ManufacturerPayment[];
+  
+  notes?: string;
+  quickNotes?: BillQuickNote[];
+  printLogs?: PrintLogEntry[];
+  attachments?: DocumentAttachment[];
+  isNonGstVault?: boolean; // Flag if created in hidden Non-GST mode
+  fulfilledFromOldStock?: boolean; // True if bill/items were fulfilled from old opening stock
+  auditTrail?: {
+    id: string;
+    timestamp: string;
+    user?: string;
+    action: string;
+    changes?: string;
+  }[];
+}
+
+export interface Party {
+  id: string;
+  name: string;
+  shortName?: string; // Short name/code for manufacturer/customer ledger e.g. "BLJ", "JP"
+  type: 'customer' | 'manufacturer';
+  phone: string;
+  email?: string;
+  whatsappNumbers?: string; // e.g. "+91 98250 12345, +91 98980 11111" (Multiple allowed)
+  gstin?: string;
+  address?: string; // Full official business / factory address
+  city?: string;
+  qrCodeDetail?: string; // QR UPI ID or phone for Direct QR transfers
+  preferredPaymentMode: PaymentMode;
+  taxPreference: TaxType;
+  
+  // Financial & Artwork Metadata
+  openingBalance?: number; // e.g. 15000
+  openingBalanceType?: 'debit' | 'credit'; // 'debit' = customer owes us, 'credit' = we owe mfg
+  creditLimit?: number; // Customer credit limit threshold in ₹ (e.g. 100000)
+  localArtworkPath?: string; // e.g. "E:\J Pack\Artworks\Kohinoor\"
+  stereoDyeCodes?: string[]; // e.g. ["P-1", "P-21"]
+  defaultPrintFormat?: 'A4' | 'A5'; // Preferred default print format (A4 or A5) for invoices
+}
+
+export interface InventoryItem {
+  id: string;
+  name: string;
+  category?: string;
+  defaultBuyUnit: UnitType; // e.g. 'kg'
+  defaultSellUnit: UnitType; // e.g. 'pcs'
+  defaultConversionFactor: number; // e.g. 1 kg = 25 pcs
+  currentStockBuyUnit: number; // can be positive or negative
+  currentStockSellUnit: number; // can be positive or negative
+  minAlertThreshold?: number;
+  
+  // Old Opening Stock Metadata
+  isOpeningStock?: boolean; // Marked if created as initial opening stock
+  openingStockDate?: string;
+  initialStockBuyQty?: number;
+  costPricePerBuyUnit?: number;
+  notes?: string;
+}
+
+export interface CatalogProduct {
+  id: string;
+  productName: string; // e.g. "HM-HDPE Poly Bags (Transparent)"
+  category?: string; // e.g. "HM-HDPE", "LDPE", "Laminated Pouch", "PP Bags"
+  bagSize?: string; // e.g. "12x15", "16x24"
+  micronGauge?: string; // e.g. "150 Micron", "250 Micron"
+  materialType?: string; // e.g. "HM-HDPE", "LDPE", "2L - Pouch"
+  defaultBuyUnit: UnitType; // 'kg' | 'pcs'
+  defaultSellUnit: UnitType; // 'pcs' | 'kg'
+  defaultConversionFactor: number; // 1 buyUnit = X sellUnit (e.g. 1 kg = 25 pcs)
+  baseBuyRate: number; // Mfg Buy Rate e.g. ₹135/kg
+  baseSellRate: number; // Customer Sell Rate e.g. ₹175/kg or ₹0.85/pc
+  notes?: string;
+}
+
+export interface InventoryMovement {
+  id: string;
+  itemId: string;
+  date: string;
+  type: 'purchase' | 'sale' | 'adjustment';
+  qtyBuyUnit: number;
+  qtySellUnit: number;
+  referenceNo: string;
+  notes?: string;
+}
+
+export interface BankTransaction {
+  id: string;
+  date: string;
+  description: string;
+  amount: number;
+  type: 'credit' | 'debit';
+  referenceNo: string; // UTR or Cheque No
+  matchedPartyId?: string;
+  matchedPartyName?: string;
+  matchedBillId?: string;
+  isDuplicate?: boolean;
+  status: 'pending' | 'posted' | 'ignored';
+}
+
+export interface AppFeedback {
+  id: string;
+  date: string;
+  userMessage: string;
+  aiAnalysis?: string;
+  status: 'logged' | 'in_review' | 'planned';
+}
+
+export type ExpenseCategory =
+  | 'salary'
+  | 'transportation'
+  | 'office'
+  | 'utility'
+  | 'maintenance'
+  | 'tax_govt'
+  | 'other'
+  | (string & {});
+
+export interface Expense {
+  id: string;
+  date: string;
+  title: string; // e.g. "Staff Monthly Salary - July", "Shreeji Transport Bilty Freight"
+  category: ExpenseCategory;
+  amount: number;
+  paymentMode: PaymentMode;
+  recipientName?: string; // e.g. "Ramesh (Operator)", "Shreeji Roadways"
+  isGstDeductible?: boolean; // Can claim ITC on business expense
+  gstRate?: number; // e.g. 18 or 5 or 12
+  gstAmount?: number; // Calculated input GST on expense
+  notes?: string;
+  receiptRef?: string; // Vch/Ref No
+  attachments?: DocumentAttachment[];
+}
+
+export interface DeliveryChallanItem {
+  id: string;
+  description: string;
+  size?: string;
+  gauge?: string;
+  quantity: number;
+  unit: string; // kg, pcs, rolls
+  bundlesCount?: number;
+  grossWeightKg?: number;
+  netWeightKg?: number;
+  remarks?: string;
+}
+
+export interface DeliveryChallan {
+  id: string;
+  challanNumber: string; // e.g., "DC-2627-001"
+  date: string;
+  customerId?: string;
+  customerName: string;
+  customerCity?: string;
+  customerPhone?: string;
+  customerGstin?: string;
+  vehicleNumber?: string; // e.g. "GJ-15-X-9988"
+  transportName?: string; // e.g. "Shreeji Roadways"
+  driverMobile?: string;
+  lrNumber?: string; // Lorry Receipt No.
+  dispatchPurpose: 'goods_sale' | 'job_work' | 'stock_transfer' | 'sample';
+  items: DeliveryChallanItem[];
+  totalBundles: number;
+  totalQuantity: number;
+  status: 'pending_invoice' | 'invoiced' | 'cancelled';
+  convertedBillId?: string;
+  notes?: string;
+}
+
+export interface CreditDebitNote {
+  id: string;
+  noteNumber: string; // e.g. "CN-2627-001" or "DN-2627-001"
+  type: 'credit_note' | 'debit_note'; // Credit Note (Given to Customer for Return/Discount) or Debit Note (Received/Issued to Manufacturer)
+  date: string;
+  partyType: 'customer' | 'manufacturer';
+  partyId?: string;
+  partyName: string;
+  partyGstin?: string;
+  originalBillNumber?: string;
+  originalBillDate?: string;
+  reason: 'sales_return' | 'weight_shortage' | 'micron_defect' | 'rate_difference' | 'printing_mistake' | 'other';
+  taxableAmount: number;
+  gstRate: number; // e.g. 18
+  gstAmount: number;
+  totalAmount: number;
+  remarks?: string;
+  status: 'applied' | 'pending' | 'cancelled';
+}
+
+export interface FixedDeposit {
+  id: string;
+  bankName: string; // e.g., "HDFC Bank", "ICICI Bank", "SBI"
+  accountOrFdNumber: string; // e.g. "FD-998201"
+  principalAmount: number; // e.g. 500000
+  interestRate: number; // e.g. 7.2
+  depositDate: string;
+  maturityDate: string;
+  annualInterestEarned: number; // e.g. 36000
+  isTdsDeducted?: boolean;
+  tdsAmount?: number;
+  status: 'active' | 'matured' | 'closed';
+  notes?: string;
+}
+
+export type RecurringFrequency = 'monthly' | 'bi_monthly' | 'quarterly' | 'yearly';
+
+export interface RecurringBill {
+  id: string;
+  title: string; // e.g. "Monthly Fixed Poly Bag Contract - Apex"
+  customerId: string;
+  customerName: string;
+  customerTaxType: TaxType;
+  customerCity?: string;
+  customerAddress?: string;
+  customerGstin?: string;
+
+  manufacturerId: string;
+  manufacturerName: string;
+  manufacturerTaxType: TaxType;
+
+  dayOfMonth: number; // Day of month e.g. 1, 5, 15, 28
+  frequency: RecurringFrequency; // default 'monthly'
+  autoGenerate: boolean; // if true, prompts/generates automatically
+
+  items: LineItem[];
+  subtotalSale: number;
+  gstAmountSale: number;
+  totalSaleAmount: number;
+
+  subtotalCost: number;
+  gstAmountCost: number;
+  totalCostAmount: number;
+
+  status: 'active' | 'paused';
+  nextDueDate: string; // YYYY-MM-DD
+  lastGeneratedDate?: string;
+  totalGeneratedCount: number;
+  notes?: string;
+  createdAt: string;
+}
+
+export type ReminderStatus = 'pending' | 'due' | 'sent' | 'cancelled';
+
+export type ReminderTriggerType = 'before_due' | 'on_due' | 'after_due';
+
+export interface AutomatedReminderScheduleRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  triggerType: ReminderTriggerType;
+  daysOffset: number; // e.g. 3 for "3 days before due date", 0 for "On due date", 5 for "5 days past due"
+  timeOfDay?: string; // e.g. "09:30"
+  templateId?: 'friendly' | 'formal' | 'urgent' | 'custom';
+  customMessageTemplate?: string;
+  appliesTo?: 'all' | 'balance_gt_1000' | 'balance_gt_5000' | 'credit_customers';
+  createdDate?: string;
+}
+
+export interface ScheduledReminder {
+  id: string;
+  customerId: string;
+  customerName: string;
+  phone: string;
+  billId?: string;
+  billNumber?: string;
+  amountDue: number;
+  scheduledDate: string; // YYYY-MM-DD
+  scheduledTime?: string; // HH:mm
+  message: string;
+  status: ReminderStatus;
+  createdAt: string;
+  sentAt?: string;
+  notes?: string;
+}
+
+export interface ExtractedBillItem {
+  id?: string;
+  description: string;
+  bagSize?: string;
+  micronGauge?: string;
+  materialType?: string;
+  buyUnit: UnitType;
+  sellUnit: UnitType;
+  buyQty: number;
+  sellQty: number;
+  conversionFactor: number;
+  buyRate: number;
+  buyAmount: number;
+  sellRate: number;
+  sellAmount: number;
+  hsnCode?: string;
+  isFromOldStock?: boolean;
+}
+
+export interface ExtractedBillData {
+  id: string;
+  documentType: 'sales_bill' | 'purchase_bill';
+  billNumber: string;
+  masterRefNo?: string;
+  date: string; // YYYY-MM-DD
+  dueDate: string; // YYYY-MM-DD
+  taxType: TaxType; // 'gst' | 'non_gst'
+  
+  // Party info
+  customerId?: string;
+  customerName: string;
+  customerGstin?: string;
+  customerCity?: string;
+  customerAddress?: string;
+  customerPhone?: string;
+
+  manufacturerId?: string;
+  manufacturerName: string;
+  manufacturerGstin?: string;
+  manufacturerCity?: string;
+  manufacturerAddress?: string;
+  manufacturerPhone?: string;
+
+  // Dispatch / Transport
+  transportName?: string;
+  lrNumber?: string;
+  dispatchDate?: string;
+  vehicleNumber?: string;
+
+  // Dye / Stereo
+  stereoDyeCost?: number;
+  stereoDyeSale?: number;
+  dyeCode?: string;
+
+  // Line items
+  items: ExtractedBillItem[];
+
+  // Totals
+  subtotalSale: number;
+  gstAmountSale: number;
+  totalSaleAmount: number;
+
+  subtotalCost: number;
+  gstAmountCost: number;
+  totalCostAmount: number;
+
+  // Profit
+  netProfit: number;
+  profitMarginPercent: number;
+
+  // Payment / Advance
+  advancePaid?: number;
+  paymentMode?: PaymentMode;
+  notes?: string;
+
+  // Metadata & Processing
+  confidenceScore: number;
+  sourceFileName?: string;
+  previewUrl?: string;
+  fileType?: string;
+  extractedAt: string;
+  extractionEngine?: 'gemini-3.7-flash' | 'local-ocr-rule';
+  validationWarnings?: string[];
+  rawExtractedText?: string;
+}
+
+export interface ElectronUpdateProgress {
+  percent?: number;
+  bytesPerSecond?: number;
+  transferred?: number;
+  total?: number;
+}
+
+export interface ElectronAPI {
+  getSystemPrinters?: () => Promise<any[]>;
+  printThermalReceipt?: (options: { printerName?: string; htmlContent?: string; data?: any }) => Promise<any>;
+  loadLocalDb?: () => Promise<any>;
+  saveLocalDb?: (data: any) => Promise<any>;
+  saveDatabaseState?: (data: any) => Promise<{ success: boolean; message?: string; error?: string }>;
+  loadAdminDb?: () => Promise<any>;
+  saveAdminDb?: (data: any) => Promise<any>;
+  getSqliteStatus?: () => Promise<{
+    driver: string;
+    dbPath: string;
+    isPersistent: boolean;
+    fileSizeBytes?: number;
+  }>;
+  querySqlite?: (options: { sql: string; params?: any[] }) => Promise<{
+    success: boolean;
+    columns?: string[];
+    rows?: any[];
+    rowCount?: number;
+    changes?: number;
+    lastInsertRowid?: number | bigint;
+    executionMs?: number;
+    driver?: string;
+    error?: string;
+  }>;
+  exportSqliteFile?: (options?: { targetPath?: string }) => Promise<{
+    success: boolean;
+    savedPath?: string;
+    canceled?: boolean;
+    error?: string;
+  }>;
+  checkForUpdates?: () => Promise<{
+    hasUpdate?: boolean;
+    version?: string;
+    currentVersion?: string;
+    releaseNotes?: string[];
+    error?: string;
+  }>;
+  downloadUpdate?: () => Promise<{ success: boolean; message?: string }>;
+  quitAndInstall?: () => Promise<{ success: boolean }>;
+  applyAppUpdate?: () => void;
+  onUpdateAvailable?: (callback: (info: any) => void) => void;
+  onAppUpdateDownloading?: (callback: (info: any) => void) => void;
+  onUpdateProgress?: (callback: (progress: ElectronUpdateProgress) => void) => void;
+  onUpdateDownloaded?: (callback: (info: any) => void) => void;
+  onAppUpdateReady?: (callback: (info: any) => void) => void;
+}
+
+export interface QueuedWhatsAppReminder {
+  id: string;
+  partyId?: string;
+  partyName: string;
+  partyCity?: string;
+  phone: string;
+  scheduledDate: string; // YYYY-MM-DD
+  scheduledTime?: string; // e.g. "10:00"
+  billIds: string[];
+  billNumbers: string[];
+  totalAmountDue: number;
+  message: string;
+  createdAt: string; // ISO string
+  status: 'pending' | 'sent' | 'cancelled';
+  notes?: string;
+  sentAt?: string;
+}
+
+declare global {
+  interface Window {
+    electronAPI?: ElectronAPI;
+  }
+}
+
+
+
+
+
+
+
+

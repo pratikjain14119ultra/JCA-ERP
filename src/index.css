@@ -1,0 +1,150 @@
+@import "tailwindcss";
+
+@variant dark (&:where(.dark, .dark *));
+
+@media print {
+  @page {
+    size: auto;
+    margin: 6mm;
+  }
+
+  /* Page format specific print rules */
+  body.print-a4-portrait {
+    width: 210mm !important;
+  }
+
+  body.print-a5-landscape {
+    width: 210mm !important;
+  }
+
+  .print-page-a4-portrait {
+    width: 210mm !important;
+    max-width: 210mm !important;
+    min-height: 297mm !important;
+    box-sizing: border-box !important;
+    page-break-after: auto;
+  }
+
+  .print-page-a5-landscape {
+    width: 210mm !important;
+    max-width: 210mm !important;
+    min-height: 148mm !important;
+    max-height: 148mm !important;
+    box-sizing: border-box !important;
+    page-break-after: auto;
+    page-break-inside: avoid !important;
+  }
+
+  .print-page-a4-landscape {
+    width: 297mm !important;
+    max-width: 297mm !important;
+    min-height: 210mm !important;
+    box-sizing: border-box !important;
+  }
+
+  .print-page-a5-portrait {
+    width: 148mm !important;
+    max-width: 148mm !important;
+    min-height: 210mm !important;
+    box-sizing: border-box !important;
+  }
+
+  html,
+  body {
+    background: white !important;
+    color: black !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    font-family: system-ui, -apple-system, sans-serif !important;
+  }
+
+  /* Hide screen controls explicitly */
+  .no-print,
+  .no-print *,
+  button,
+  .btn,
+  nav,
+  header.no-print {
+    display: none !important;
+  }
+
+  /* Reset fixed backdrop wrappers when printing */
+  .fixed,
+  [class*="fixed"],
+  [class*="backdrop"] {
+    position: static !important;
+    inset: auto !important;
+    background: transparent !important;
+    backdrop-filter: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+    max-height: none !important;
+    height: auto !important;
+    width: 100% !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
+
+  body * {
+    visibility: hidden;
+  }
+
+  .printable-a5-sheet,
+  .printable-a5-sheet *,
+  .printable-statement-sheet,
+  .printable-statement-sheet *,
+  .printable-bill-sheet,
+  .printable-bill-sheet *,
+  .printable-area,
+  .printable-area * {
+    visibility: visible !important;
+  }
+
+  .printable-a5-sheet,
+  .printable-statement-sheet,
+  .printable-bill-sheet,
+  .printable-area {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    box-shadow: none !important;
+    border: none !important;
+    padding: 12px !important;
+    margin: 0 !important;
+    background: white !important;
+    overflow: visible !important;
+  }
+
+  /* Print header and footer styles */
+  .print-header-brand {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    border-bottom: 2px solid #0f172a !important;
+    padding-bottom: 12px !important;
+    margin-bottom: 16px !important;
+    visibility: visible !important;
+  }
+
+  .print-footer-thankyou {
+    display: block !important;
+    margin-top: 24px !important;
+    padding-top: 12px !important;
+    border-top: 1px dashed #94a3b8 !important;
+    text-align: center !important;
+    font-size: 11px !important;
+    color: #334155 !important;
+    visibility: visible !important;
+  }
+}
+
+
+

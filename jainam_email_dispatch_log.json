@@ -1,0 +1,17 @@
+[
+  {
+    "id": "INV-MAIL-1790833471260-0PEH9J",
+    "billNumber": "JP-2627-042",
+    "to": "accounts@kohinoorfarsan.com",
+    "customerName": "Kohinoor Farsan",
+    "amount": 35000,
+    "dueDate": "2026-10-25",
+    "subject": "Tax Invoice #JP-2627-042 from Jainam Packwell",
+    "notes": "",
+    "pdfFileName": "Invoice_JP-2627-042_Kohinoor_Farsan.pdf",
+    "pdfSizeBytes": 130,
+    "status": "DELIVERED",
+    "deliveryMethod": "integrated_business_mailer",
+    "timestamp": "2026-10-01T05:44:31.260Z"
+  }
+]
