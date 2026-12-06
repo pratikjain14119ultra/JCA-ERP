@@ -18,8 +18,8 @@
     "electron:pack": "npm run build && electron .",
     "dist": "npm run build && electron-builder --win",
     "build:exe": "npm run build && electron-builder --win nsis",
-    "build:erp-exe": "npm run build && electron-builder --win nsis -c.extraMetadata.main=electron-main.cjs",
-    "build:admin-exe": "npm run build && electron-builder --win nsis -c.extraMetadata.main=electron-main.cjs -c.productName='Jainam Admin Hub'"
+    "build:erp-exe": "npm run build && electron-builder --win nsis",
+    "build:admin-exe": "npm run build && electron-builder --win nsis --config.productName=\"Jainam Admin Hub\""
   },
   "build": {
     "appId": "com.jainam.erp",
@@ -38,7 +38,8 @@
       {
         "provider": "github",
         "owner": "pratikjain14119ultra",
-        "repo": "JCA-ERP"
+        "repo": "JCA-ERP",
+        "releaseType": "release"
       }
     ],
     "win": {
