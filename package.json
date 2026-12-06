@@ -34,10 +34,13 @@
       "electron-main.cjs",
       "package.json"
     ],
-    "publish": {
-      "provider": "generic",
-      "url": "https://updates.jainamerp.com/releases/"
-    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "pratikjain14119ultra",
+        "repo": "JCA-ERP"
+      }
+    ],
     "win": {
       "target": [
         {

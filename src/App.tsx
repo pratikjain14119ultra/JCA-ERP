@@ -1155,9 +1155,114 @@ export default function App() {
     setIsNewBillOpen(true);
   };
 
-  // Save/Update Bill
-  const handleSaveBill = (savedBill: Bill) => {
-    const isExisting = bills.some((b) => b.id === savedBill.id);
+  // Bi-Directional Old Stock Sync Helper (-1 = deduct stock, +1 = reverse/restore stock)
+  const applyBillOldStockDelta = (bill: Bill, direction: -1 | 1, logMovement: boolean) => {
+    const itemsList = Array.isArray(bill.items) ? bill.items : [];
+    itemsList.forEach((item) => {
+      if (!(item.isFromOldStock || bill.fulfilledFromOldStock)) return;
+      const qtyBuy = item.buyQty || 0;
+      const qtySell = item.sellQty || 0;
+      if (qtyBuy === 0 && qtySell === 0) return;
+
+      setInventory((prev) => {
+        const itemDesc = (item.description || 'Poly Bags').toLowerCase().trim();
+        const existingIdx = prev.findIndex(
+          (i) => i.id === item.inventoryItemId || i.name.toLowerCase().trim() === itemDesc
+        );
+
+        if (existingIdx >= 0) {
+          const updated = [...prev];
+          const cur = updated[existingIdx];
+          updated[existingIdx] = {
+            ...cur,
+            currentStockBuyUnit: cur.currentStockBuyUnit + direction * qtyBuy,
+            currentStockSellUnit: cur.currentStockSellUnit + direction * qtySell,
+          };
+          return updated;
+        }
+        if (direction === -1) {
+          const newItem: InventoryItem = {
+            id: `inv-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`,
+            name: item.description || 'Custom Bag Stock',
+            defaultBuyUnit: item.buyUnit || 'kg',
+            defaultSellUnit: item.sellUnit || 'pcs',
+            defaultConversionFactor: item.conversionFactor || 25,
+            currentStockBuyUnit: -qtyBuy,
+            currentStockSellUnit: -qtySell,
+            minAlertThreshold: 50,
+            notes: 'Created automatically via Old Stock Bill Fulfillment',
+          };
+          return [newItem, ...prev];
+        }
+        return prev;
+      });
+
+      if (logMovement) {
+        const newMvt: InventoryMovement = {
+          id: `mvt-oldstock-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+          itemId: item.inventoryItemId || `inv-${item.description}`,
+          date: bill.date || new Date().toISOString().split('T')[0],
+          type: direction === -1 ? 'sale' : 'adjustment',
+          qtyBuyUnit: direction === -1 ? qtyBuy : -qtyBuy,
+          qtySellUnit: direction === -1 ? qtySell : -qtySell,
+          referenceNo: `Bill #${bill.billNumber}`,
+          notes:
+            direction === -1
+              ? `Old Stock Fulfillment for ${bill.customerName}`
+              : `Reversed Old Stock Deduction (Edited/Deleted Bill #${bill.billNumber})`,
+        };
+        setInventoryMovements((prev) => [newMvt, ...prev]);
+      }
+    });
+  };
+
+  // Save/Update Bill with Bi-Directional Balance, Margin & Inventory Sync
+  const handleSaveBill = (rawSavedBill: Bill) => {
+    const previousBill = bills.find((b) => b.id === rawSavedBill.id) || null;
+    const isExisting = previousBill !== null;
+
+    // Normalize & recalculate live balances and margins so edits ripple immediately
+    const custPayments = Array.isArray(rawSavedBill.customerPayments) ? rawSavedBill.customerPayments : [];
+    const mfgPayments = Array.isArray(rawSavedBill.manufacturerPayments) ? rawSavedBill.manufacturerPayments : [];
+    const custPaid =
+      custPayments.length > 0
+        ? custPayments.reduce((s, p) => s + (p.amount || 0), 0)
+        : rawSavedBill.customerPaidAmount || 0;
+    const mfgPaid =
+      mfgPayments.length > 0
+        ? mfgPayments.reduce((s, p) => s + (p.amount || 0), 0)
+        : rawSavedBill.manufacturerPaidAmount || 0;
+    const saleTotal = rawSavedBill.totalSaleAmount || 0;
+    const costTotal = rawSavedBill.totalCostAmount || 0;
+    const dyeCost = rawSavedBill.stereoDyeCost || 0;
+    const custBal = Math.max(0, saleTotal - custPaid);
+    const mfgBal = Math.max(0, costTotal - mfgPaid);
+    const computedProfit = saleTotal > 0 ? saleTotal - costTotal - dyeCost : rawSavedBill.netProfit || 0;
+    const computedMargin = saleTotal > 0 ? Math.round((computedProfit / saleTotal) * 100) : 0;
+
+    const savedBill: Bill = {
+      ...rawSavedBill,
+      customerPayments: custPayments,
+      manufacturerPayments: mfgPayments,
+      customerPaidAmount: custPaid,
+      customerBalanceDue: custBal,
+      customerPaymentStatus:
+        saleTotal <= 0 || custBal === 0
+          ? 'fully_paid'
+          : custPaid > 0
+          ? 'partially_paid'
+          : 'unpaid',
+      manufacturerPaidAmount: mfgPaid,
+      manufacturerBalanceDue: mfgBal,
+      manufacturerPaymentStatus:
+        costTotal <= 0 || mfgBal === 0
+          ? 'fully_paid'
+          : mfgPaid > 0
+          ? 'partially_paid'
+          : 'unpaid',
+      netProfit: computedProfit,
+      profitMarginPercent: computedMargin,
+    };
 
     setBills((prev) => {
       const exists = prev.some((b) => b.id === savedBill.id);
@@ -1281,60 +1386,14 @@ export default function App() {
       return next;
     });
 
-    // Automatic Old Stock Deduction & Inventory Movement
-    if (!isExisting) {
-      savedBill.items.forEach((item) => {
-        if (item.isFromOldStock || savedBill.fulfilledFromOldStock) {
-          const qtyBuy = item.buyQty || 0;
-          const qtySell = item.sellQty || 0;
-
-          setInventory((prev) => {
-            const itemDesc = (item.description || 'Poly Bags').toLowerCase().trim();
-            const existingIdx = prev.findIndex(
-              (i) => i.id === item.inventoryItemId || i.name.toLowerCase().trim() === itemDesc
-            );
-
-            if (existingIdx >= 0) {
-              const updated = [...prev];
-              const cur = updated[existingIdx];
-              updated[existingIdx] = {
-                ...cur,
-                currentStockBuyUnit: cur.currentStockBuyUnit - qtyBuy,
-                currentStockSellUnit: cur.currentStockSellUnit - qtySell,
-              };
-              return updated;
-            } else {
-              // Create new stock entry deducted from initial stock
-              const newItem: InventoryItem = {
-                id: `inv-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`,
-                name: item.description || 'Custom Bag Stock',
-                defaultBuyUnit: item.buyUnit || 'kg',
-                defaultSellUnit: item.sellUnit || 'pcs',
-                defaultConversionFactor: item.conversionFactor || 25,
-                currentStockBuyUnit: -qtyBuy,
-                currentStockSellUnit: -qtySell,
-                minAlertThreshold: 50,
-                notes: 'Created automatically via Old Stock Bill Fulfillment',
-              };
-              return [newItem, ...prev];
-            }
-          });
-
-          // Log movement
-          const newMvt: InventoryMovement = {
-            id: `mvt-oldstock-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`,
-            itemId: item.inventoryItemId || `inv-${item.description}`,
-            date: savedBill.date || new Date().toISOString().split('T')[0],
-            type: 'sale',
-            qtyBuyUnit: qtyBuy,
-            qtySellUnit: qtySell,
-            referenceNo: `Bill #${savedBill.billNumber}`,
-            notes: `Old Stock Fulfillment for ${savedBill.customerName}`,
-          };
-          setInventoryMovements((prev) => [newMvt, ...prev]);
-        }
-      });
+    // Bi-Directional Old Stock Sync: reverse prior deductions on edit, then apply current bill deductions
+    if (previousBill) {
+      applyBillOldStockDelta(previousBill, 1, false);
+      setInventoryMovements((prev) =>
+        prev.filter((m) => m.referenceNo !== `Bill #${previousBill.billNumber}` || m.type !== 'sale')
+      );
     }
+    applyBillOldStockDelta(savedBill, -1, true);
 
     recordOfflineAction(
       isExisting ? 'EDIT_BILL' : 'CREATE_BILL',
@@ -1342,19 +1401,22 @@ export default function App() {
     );
   };
 
-  // Delete Bill
+  // Delete Bill with Bi-Directional Inventory Stock Reversal & Cleanup
   const handleDeleteBill = (billId: string) => {
     const target = bills.find((b) => b.id === billId);
     saveAutoSnapshot(
       `Auto-saved before deleting Bill #${target?.billNumber || billId}`,
       getCurrentAppState()
     );
+    if (target) {
+      applyBillOldStockDelta(target, 1, true);
+    }
     setBills((prev) => prev.filter((b) => b.id !== billId));
     if (selectedBill?.id === billId) {
       setSelectedBill(null);
     }
     if (target) {
-      recordOfflineAction('DELETE_BILL', `Deleted Bill #${target.billNumber}`);
+      recordOfflineAction('DELETE_BILL', `Deleted Bill #${target.billNumber} (Inventory & Ledgers synced)`);
       recordAuditLog(
         'DELETE_BILL',
         'Bill',
@@ -1364,6 +1426,77 @@ export default function App() {
         'Admin',
         'critical'
       );
+    }
+  };
+
+  // Bi-Directional Credit / Debit Note Sync with Linked Original Bills
+  // Keeps original GST totalSaleAmount/totalCostAmount intact while adjusting due balances & net profit
+  const applyCreditDebitNoteToLinkedBill = (note: CreditDebitNote, direction: 1 | -1) => {
+    if (!note.originalBillId && !note.originalBillNumber) return;
+    const amt = (note.totalAmount || 0) * direction;
+    if (amt === 0) return;
+
+    setBills((prev) =>
+      prev.map((b) => {
+        const matches =
+          (note.originalBillId && b.id === note.originalBillId) ||
+          (note.originalBillNumber &&
+            b.billNumber.trim().toLowerCase() === note.originalBillNumber.trim().toLowerCase());
+        if (!matches) return b;
+
+        if (note.partyType === 'customer') {
+          // Customer Credit Note reduces customer balance due & net profit; Debit Note increases them
+          const signedDelta = note.type === 'credit_note' ? -amt : amt;
+          const nextBal = Math.max(0, (b.customerBalanceDue || 0) + signedDelta);
+          const nextProfit = (b.netProfit ?? (b.totalSaleAmount || 0) - (b.totalCostAmount || 0) - (b.stereoDyeCost || 0)) + signedDelta;
+          return {
+            ...b,
+            customerBalanceDue: nextBal,
+            customerPaymentStatus:
+              (b.totalSaleAmount || 0) <= 0 || nextBal === 0
+                ? 'fully_paid'
+                : nextBal < (b.totalSaleAmount || 0)
+                ? 'partially_paid'
+                : 'unpaid',
+            netProfit: nextProfit,
+            profitMarginPercent: (b.totalSaleAmount || 0) > 0 ? Math.round((nextProfit / b.totalSaleAmount) * 100) : 0,
+          };
+        } else {
+          // Manufacturer Debit Note reduces vendor payable & increases net profit; Credit Note increases payable
+          const payableDelta = note.type === 'debit_note' ? -amt : amt;
+          const profitDelta = note.type === 'debit_note' ? amt : -amt;
+          const nextMfgBal = Math.max(0, (b.manufacturerBalanceDue || 0) + payableDelta);
+          const nextProfit = (b.netProfit ?? (b.totalSaleAmount || 0) - (b.totalCostAmount || 0) - (b.stereoDyeCost || 0)) + profitDelta;
+          return {
+            ...b,
+            manufacturerBalanceDue: nextMfgBal,
+            manufacturerPaymentStatus:
+              (b.totalCostAmount || 0) <= 0 || nextMfgBal === 0
+                ? 'fully_paid'
+                : nextMfgBal < (b.totalCostAmount || 0)
+                ? 'partially_paid'
+                : 'unpaid',
+            netProfit: nextProfit,
+            profitMarginPercent:
+              (b.totalSaleAmount || 0) > 0 ? Math.round((nextProfit / b.totalSaleAmount) * 100) : 0,
+          };
+        }
+      })
+    );
+  };
+
+  const handleAddCreditDebitNote = (newNote: CreditDebitNote) => {
+    setCreditDebitNotes((prev) => [newNote, ...prev]);
+    applyCreditDebitNoteToLinkedBill(newNote, 1);
+    notifyChangesSaved(`${newNote.type === 'credit_note' ? 'Credit' : 'Debit'} Note #${newNote.noteNumber} applied & linked balances updated.`);
+  };
+
+  const handleDeleteCreditDebitNote = (noteId: string) => {
+    const existing = creditDebitNotes.find((n) => n.id === noteId);
+    setCreditDebitNotes((prev) => prev.filter((n) => n.id !== noteId));
+    if (existing) {
+      applyCreditDebitNoteToLinkedBill(existing, -1);
+      notifyChangesSaved(`Deleted Note #${existing.noteNumber} & reversed linked invoice adjustment.`);
     }
   };
 
@@ -2061,11 +2194,11 @@ export default function App() {
             {activeTab === 'notes' && (
               <CreditDebitNoteHub
                 notes={creditDebitNotes}
-                customers={parties.filter((p) => p.type === 'customer' || p.type === 'both')}
-                manufacturers={parties.filter((p) => p.type === 'manufacturer' || p.type === 'both')}
-                bills={bills}
-                onAddNote={(newNote) => setCreditDebitNotes((prev) => [newNote, ...prev])}
-                onDeleteNote={(id) => setCreditDebitNotes((prev) => prev.filter((n) => n.id !== id))}
+                customers={visibleParties.filter((p) => p.type === 'customer' || p.type === 'both')}
+                manufacturers={visibleParties.filter((p) => p.type === 'manufacturer' || p.type === 'both')}
+                bills={visibleBills}
+                onAddNote={handleAddCreditDebitNote}
+                onDeleteNote={handleDeleteCreditDebitNote}
               />
             )}
 

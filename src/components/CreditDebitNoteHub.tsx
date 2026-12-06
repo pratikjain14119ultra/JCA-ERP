@@ -45,15 +45,29 @@ export const CreditDebitNoteHub: React.FC<Props> = ({
   const [partyName, setPartyName] = useState(customers[0]?.name || '');
   const [partyGstin, setPartyGstin] = useState(customers[0]?.gstin || '');
 
+  const [originalBillId, setOriginalBillId] = useState('');
   const [originalBillNo, setOriginalBillNo] = useState('');
   const [originalBillDate, setOriginalBillDate] = useState('');
+  const [linkedIsVault, setLinkedIsVault] = useState<boolean>(false);
   const [reason, setReason] = useState<CreditDebitNote['reason']>('sales_return');
   const [taxableAmount, setTaxableAmount] = useState<number>(1000);
   const [gstRate, setGstRate] = useState<number>(18);
   const [remarks, setRemarks] = useState('');
 
+  const partyMatchingBills = bills
+    .filter((b) =>
+      partyType === 'customer'
+        ? !selectedPartyId || b.customerId === selectedPartyId || b.customerName.toLowerCase() === partyName.toLowerCase()
+        : !selectedPartyId || b.manufacturerId === selectedPartyId || b.manufacturerName.toLowerCase() === partyName.toLowerCase()
+    )
+    .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
   const handlePartyTypeChange = (pt: 'customer' | 'manufacturer') => {
     setPartyType(pt);
+    setOriginalBillId('');
+    setOriginalBillNo('');
+    setOriginalBillDate('');
+    setLinkedIsVault(false);
     if (pt === 'customer') {
       const p = customers[0];
       setSelectedPartyId(p?.id || '');
@@ -70,11 +84,36 @@ export const CreditDebitNoteHub: React.FC<Props> = ({
   const handleSelectParty = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const pId = e.target.value;
     setSelectedPartyId(pId);
+    setOriginalBillId('');
+    setOriginalBillNo('');
+    setOriginalBillDate('');
+    setLinkedIsVault(false);
     const list = partyType === 'customer' ? customers : manufacturers;
     const found = list.find((p) => p.id === pId);
     if (found) {
       setPartyName(found.name);
       setPartyGstin(found.gstin || '');
+    }
+  };
+
+  const handleSelectLinkedBill = (billId: string) => {
+    setOriginalBillId(billId);
+    const found = bills.find((b) => b.id === billId);
+    if (!found) {
+      setLinkedIsVault(false);
+      return;
+    }
+    setOriginalBillNo(found.billNumber);
+    setOriginalBillDate(found.date);
+    const isVault = Boolean(
+      found.isNonGstVault ||
+        (partyType === 'customer' ? found.customerTaxType === 'non_gst' : found.manufacturerTaxType === 'non_gst')
+    );
+    setLinkedIsVault(isVault);
+    if (isVault) {
+      setGstRate(0);
+    } else if (gstRate === 0) {
+      setGstRate(18);
     }
   };
 
@@ -97,8 +136,10 @@ export const CreditDebitNoteHub: React.FC<Props> = ({
       partyId: selectedPartyId,
       partyName,
       partyGstin,
+      originalBillId: originalBillId || undefined,
       originalBillNumber: originalBillNo,
       originalBillDate,
+      isNonGstVault: linkedIsVault || gstRate === 0,
       reason,
       taxableAmount,
       gstRate,
@@ -109,6 +150,10 @@ export const CreditDebitNoteHub: React.FC<Props> = ({
     };
 
     onAddNote(newNote);
+    setOriginalBillId('');
+    setOriginalBillNo('');
+    setOriginalBillDate('');
+    setRemarks('');
     setIsModalOpen(false);
   };
 
@@ -339,6 +384,29 @@ export const CreditDebitNoteHub: React.FC<Props> = ({
                     ))}
                   </select>
                 </div>
+              </div>
+
+              {/* Direct Original Sales / Purchase Bill Linker */}
+              <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-2">
+                <label className="block text-xs font-bold text-slate-700">
+                  Link to Original {partyType === 'customer' ? 'Sales Invoice' : 'Purchase Bill'} (Syncs Balance & Profit)
+                </label>
+                <select
+                  value={originalBillId}
+                  onChange={(e) => handleSelectLinkedBill(e.target.value)}
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-semibold"
+                >
+                  <option value="">-- Select Original Invoice (or enter ref manually below) --</option>
+                  {partyMatchingBills.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      #{b.billNumber} · {formatDate(b.date)} ·{' '}
+                      {partyType === 'customer'
+                        ? `Sale ${formatCurrency(b.totalSaleAmount)} (Due ${formatCurrency(b.customerBalanceDue)})`
+                        : `Cost ${formatCurrency(b.totalCostAmount)} (Due ${formatCurrency(b.manufacturerBalanceDue)})`}
+                      {b.isNonGstVault ? ' [Vault]' : ' [GST]'}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="grid grid-cols-2 gap-3">

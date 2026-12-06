@@ -327,8 +327,10 @@ export interface CreditDebitNote {
   partyId?: string;
   partyName: string;
   partyGstin?: string;
+  originalBillId?: string;
   originalBillNumber?: string;
   originalBillDate?: string;
+  isNonGstVault?: boolean;
   reason: 'sales_return' | 'weight_shortage' | 'micron_defect' | 'rate_difference' | 'printing_mistake' | 'other';
   taxableAmount: number;
   gstRate: number; // e.g. 18

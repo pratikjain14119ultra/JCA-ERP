@@ -151,9 +151,12 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
   const [selectedPartyId, setSelectedPartyId] = useState<string>('');
   const [partyNameInput, setPartyNameInput] = useState<string>('');
   const [partyGstinInput, setPartyGstinInput] = useState<string>('');
+  const [partyAddressInput, setPartyAddressInput] = useState<string>('');
   const [partyCityInput, setPartyCityInput] = useState<string>('');
   const [partyPhoneInput, setPartyPhoneInput] = useState<string>('');
   const [isPartyDropdownOpen, setIsPartyDropdownOpen] = useState<boolean>(false);
+  // Optional Purchase-to-Sale Order Link (maps factory purchase bill cost onto an existing customer sales bill)
+  const [linkedSalesBillId, setLinkedSalesBillId] = useState<string>('');
 
   // Unit & Packaging Specs
   const [unitOption, setUnitOption] = useState<QuantityUnitOption>('kg');
@@ -273,6 +276,7 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
     setZoom(100);
     setRotation(0);
     setOverrideDuplicate(false);
+    setLinkedSalesBillId('');
 
     const ext = activeItem.extractedData;
     if (!ext) return;
@@ -314,6 +318,11 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
         ? ext.manufacturerPhone || ext.customerPhone || ''
         : ext.customerPhone || ext.manufacturerPhone || '';
 
+    const extractedAddress =
+      detectedType === 'purchase_bill'
+        ? (ext as any).manufacturerAddress || ext.customerAddress || ''
+        : ext.customerAddress || (ext as any).manufacturerAddress || '';
+
     const matched = allParties.find(
       (p) =>
         (extractedGstin && p.gstin && p.gstin.toUpperCase() === extractedGstin.toUpperCase()) ||
@@ -326,6 +335,7 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
     setSelectedPartyId(matched?.id || '');
     setPartyNameInput(matched?.name || extractedName);
     setPartyGstinInput(matched?.gstin || extractedGstin);
+    setPartyAddressInput(matched?.address || extractedAddress);
     setPartyCityInput(matched?.city || extractedCity);
     setPartyPhoneInput(matched?.phone || extractedPhone);
 
@@ -451,14 +461,27 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
     }
   };
 
-  // Helper: ensure party exists or auto-create
+  // Candidate Customer Sales Bills for Purchase-to-Sale Order Linking
+  const linkableSalesBills = useMemo(() => {
+    return allBills
+      .filter((b) => (b.totalSaleAmount || 0) > 0 && b.customerId !== 'self_warehouse')
+      .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  }, [allBills]);
+
+  const linkedSalesBill = useMemo(
+    () => (linkedSalesBillId ? linkableSalesBills.find((b) => b.id === linkedSalesBillId) || null : null),
+    [linkedSalesBillId, linkableSalesBills]
+  );
+
+  // Helper: ensure party exists or auto-create (with Name, GSTIN, Address, City, Phone)
   const ensurePartyRecord = (
     name: string,
     roleType: 'customer' | 'manufacturer',
     gstin: string,
     city: string,
     phone: string,
-    taxPref: TaxType
+    taxPref: TaxType,
+    address: string = ''
   ): Party => {
     const cleanName = name.trim() || (roleType === 'customer' ? 'Cash Customer' : 'Direct Manufacturer');
     const existing = allParties.find(
@@ -474,6 +497,7 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
       type: roleType,
       phone: phone.trim(),
       gstin: gstin.trim().toUpperCase(),
+      address: address.trim(),
       city: city.trim(),
       preferredPaymentMode: taxPref === 'gst' ? 'bank_transfer' : 'cash',
       taxPreference: taxPref,
@@ -495,7 +519,8 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
       partyGstinInput,
       partyCityInput,
       partyPhoneInput,
-      ledgerTier
+      ledgerTier,
+      partyAddressInput
     );
     setSelectedPartyId(created.id);
     notifyChangesSaved(`Party "${created.name}" created in ledger.`);
@@ -510,8 +535,52 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
       partyGstinInput,
       partyCityInput,
       partyPhoneInput,
-      ledgerTier
+      ledgerTier,
+      partyAddressInput
     );
+
+    // Purchase-to-Sale Order Linking: map factory purchase cost directly onto the selected Customer Sales Bill
+    if (isPurchase && linkedSalesBill) {
+      const mfgPaid = linkedSalesBill.manufacturerPaidAmount || 0;
+      const updatedCostSub = taxableValue;
+      const updatedCostGst = totalGst;
+      const updatedCostTotal = grandTotal;
+      const updatedDyeCost = stereoDyeCharge > 0 ? stereoDyeCharge : linkedSalesBill.stereoDyeCost || 0;
+      const updatedMfgBal = Math.max(0, updatedCostTotal - mfgPaid);
+      const updatedNetProfit = (linkedSalesBill.totalSaleAmount || 0) - updatedCostTotal - updatedDyeCost;
+      const updatedMarginPct =
+        (linkedSalesBill.totalSaleAmount || 0) > 0
+          ? Math.round((updatedNetProfit / linkedSalesBill.totalSaleAmount) * 100)
+          : 0;
+
+      return {
+        ...linkedSalesBill,
+        manufacturerId: party.id,
+        manufacturerName: party.name,
+        manufacturerCity: party.city || linkedSalesBill.manufacturerCity || '',
+        manufacturerGstin: party.gstin || linkedSalesBill.manufacturerGstin || '',
+        manufacturerTaxType: ledgerTier,
+        stereoDyeCost: updatedDyeCost,
+        subtotalCost: updatedCostSub,
+        gstAmountCost: updatedCostGst,
+        totalCostAmount: updatedCostTotal,
+        netProfit: updatedNetProfit,
+        profitMarginPercent: updatedMarginPct,
+        manufacturerBalanceDue: updatedMfgBal,
+        manufacturerPaymentStatus:
+          updatedMfgBal === 0
+            ? 'fully_paid'
+            : mfgPaid > 0
+            ? 'partially_paid'
+            : 'unpaid',
+        notes: [
+          linkedSalesBill.notes || '',
+          `Linked Factory Purchase Bill #${billNumber.trim() || 'Draft'} (${party.name}) · Cost ${formatCurrency(updatedCostTotal)} · Net Profit ${formatCurrency(updatedNetProfit)} (${updatedMarginPct}%)`,
+        ]
+          .filter(Boolean)
+          .join(' | '),
+      };
+    }
 
     const nums = calculateNextBillNumbers(seqBills);
     const isVault = ledgerTier === 'non_gst';
@@ -692,7 +761,7 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
           skippedDuplicates++;
           updatedQueue[i] = {
             ...extractedItem,
-            error: 'Flagged by Duplicate Invoice Firewall',
+            error: 'Duplicate Invoice Detected',
           };
           continue;
         }
@@ -703,7 +772,8 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
           partyGstin,
           isPurchase ? ext.manufacturerCity || '' : ext.customerCity || '',
           isPurchase ? ext.manufacturerPhone || '' : ext.customerPhone || '',
-          tier
+          tier,
+          isPurchase ? (ext as any).manufacturerAddress || '' : ext.customerAddress || ''
         );
 
         const due = new Date(bDate);
@@ -1149,17 +1219,24 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                 {/* Duplicate Invoice Firewall Alert */}
                 {activeDuplicateMatch && (
                   <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 space-y-2">
-                    <div className="flex items-start gap-2.5">
-                      <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                      <div className="text-xs text-rose-900">
-                        <p className="font-semibold">Duplicate Invoice Firewall Triggered</p>
-                        <p className="text-rose-700 mt-0.5">
-                          Matches existing Bill <span className="font-mono font-semibold">#{activeDuplicateMatch.billNumber}</span> ({activeDuplicateMatch.date}) for{' '}
-                          <span className="font-medium">{partyNameInput}</span> totaling{' '}
-                          <span className="font-mono tabular-nums font-semibold">
-                            {formatCurrency(activeDuplicateMatch.totalSaleAmount || activeDuplicateMatch.totalCostAmount)}
-                          </span>.
-                        </p>
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="flex items-start gap-2.5">
+                        <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                        <div className="text-xs text-rose-900">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded bg-rose-600 text-white text-[11px] font-semibold">
+                              Duplicate Invoice Detected
+                            </span>
+                            <span className="font-semibold">Blocked by Invoice Firewall</span>
+                          </div>
+                          <p className="text-rose-700 mt-1">
+                            Matches existing Bill <span className="font-mono font-semibold">#{activeDuplicateMatch.billNumber}</span> ({activeDuplicateMatch.date}) for{' '}
+                            <span className="font-medium">{partyNameInput}</span> totaling{' '}
+                            <span className="font-mono tabular-nums font-semibold">
+                              {formatCurrency(activeDuplicateMatch.totalSaleAmount || activeDuplicateMatch.totalCostAmount)}
+                            </span>.
+                          </p>
+                        </div>
                       </div>
                     </div>
                     <label className="flex items-center gap-2 text-xs text-rose-800 pl-6 cursor-pointer select-none">
@@ -1266,6 +1343,66 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                   </span>
                 </div>
 
+                {/* Purchase-to-Sale Order Linking (Optional on Purchase Bills) */}
+                {docType === 'purchase_bill' && (
+                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-semibold text-slate-800">
+                        Link to Customer Sales Order / Bill (Optional)
+                      </label>
+                      <span className="text-[11px] text-slate-500">
+                        Maps factory cost to true Net Profit ₹ & Margin %
+                      </span>
+                    </div>
+                    <select
+                      value={linkedSalesBillId}
+                      onChange={(e) => setLinkedSalesBillId(e.target.value)}
+                      className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
+                    >
+                      <option value="">Standalone Purchase Bill (Warehouse / General Stock)</option>
+                      {linkableSalesBills.map((sb) => (
+                        <option key={sb.id} value={sb.id}>
+                          #{sb.billNumber} · {sb.customerName} ({sb.date}) — Sale {formatCurrency(sb.totalSaleAmount)}
+                        </option>
+                      ))}
+                    </select>
+                    {linkedSalesBill && (() => {
+                      const effDye = stereoDyeCharge > 0 ? stereoDyeCharge : linkedSalesBill.stereoDyeCost || 0;
+                      const projProfit = (linkedSalesBill.totalSaleAmount || 0) - grandTotal - effDye;
+                      const projMargin =
+                        (linkedSalesBill.totalSaleAmount || 0) > 0
+                          ? ((projProfit / linkedSalesBill.totalSaleAmount) * 100).toFixed(1)
+                          : '0.0';
+                      return (
+                        <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
+                          <div className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
+                            <span className="text-[10px] text-slate-500 block">Linked Sale</span>
+                            <span className="font-mono font-semibold text-slate-900">
+                              {formatCurrency(linkedSalesBill.totalSaleAmount)}
+                            </span>
+                          </div>
+                          <div className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
+                            <span className="text-[10px] text-slate-500 block">Factory + Dye Cost</span>
+                            <span className="font-mono font-semibold text-slate-900">
+                              {formatCurrency(grandTotal + effDye)}
+                            </span>
+                          </div>
+                          <div className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
+                            <span className="text-[10px] text-slate-500 block">Order Net Profit</span>
+                            <span
+                              className={`font-mono font-semibold ${
+                                projProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                              }`}
+                            >
+                              {formatCurrency(projProfit)} ({projMargin}%)
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+
                 {/* Row 2: Invoice No, Date, Due Date */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
@@ -1346,6 +1483,7 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                               setSelectedPartyId(p.id);
                               setPartyNameInput(p.name);
                               setPartyGstinInput(p.gstin || '');
+                              setPartyAddressInput(p.address || '');
                               setPartyCityInput(p.city || '');
                               setPartyPhoneInput(p.phone || '');
                               setIsPartyDropdownOpen(false);
@@ -1404,6 +1542,16 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                         className="w-full px-3 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
                       />
                     </div>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">Party Address (Auto-saved on new party)</label>
+                    <input
+                      type="text"
+                      value={partyAddressInput}
+                      onChange={(e) => setPartyAddressInput(e.target.value)}
+                      placeholder="Extracted billing / factory street address"
+                      className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
+                    />
                   </div>
                 </div>
 

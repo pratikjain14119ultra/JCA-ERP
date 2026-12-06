@@ -160,14 +160,30 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
     });
   }, [bills, startDate, endDate, effectiveSeries]);
 
+  const isNoteVault = (n: CreditDebitNote): boolean => {
+    if (n.isNonGstVault) return true;
+    const linked = bills.find(
+      (b) =>
+        (n.originalBillId && b.id === n.originalBillId) ||
+        (n.originalBillNumber && b.billNumber.toLowerCase() === n.originalBillNumber.toLowerCase())
+    );
+    if (linked) return isVaultBill(linked);
+    return (n.gstRate || 0) === 0 && (n.gstAmount || 0) === 0 && !n.partyGstin;
+  };
+
   const scopedNotes = useMemo(() => {
     return creditDebitNotes.filter((n) => {
+      if (n.status === 'cancelled') return false;
       const d = (n.date || '').slice(0, 10);
       if (startDate && d < startDate) return false;
       if (endDate && d > endDate) return false;
+
+      const vault = isNoteVault(n);
+      if (effectiveSeries === 'gst') return !vault;
+      if (effectiveSeries === 'non_gst') return vault;
       return true;
     });
-  }, [creditDebitNotes, startDate, endDate]);
+  }, [creditDebitNotes, bills, startDate, endDate, effectiveSeries]);
 
   const scopedExpenses = useMemo(() => {
     return expenses.filter((e) => {
@@ -342,6 +358,33 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
           }
         });
 
+        // Include linked Credit Notes & Debit Notes in Party Statement chronologically
+        scopedNotes.forEach((n) => {
+          const matchesParty =
+            n.partyId === chosenParty.id ||
+            n.partyName.trim().toLowerCase() === chosenParty.name.trim().toLowerCase();
+          if (!matchesParty) return;
+
+          const billRef = n.originalBillNumber ? ` (Ref #${n.originalBillNumber})` : '';
+          if (n.partyType === 'customer' && includeCustomerRole) {
+            entries.push({
+              date: n.date,
+              ref: n.noteNumber,
+              particulars: `${n.type === 'credit_note' ? 'Credit Note' : 'Debit Note'}${billRef} · ${n.reason.replace('_', ' ')}`,
+              debit: n.type === 'debit_note' ? n.totalAmount || 0 : 0,
+              credit: n.type === 'credit_note' ? n.totalAmount || 0 : 0,
+            });
+          } else if (n.partyType === 'manufacturer' && includeManufacturerRole) {
+            entries.push({
+              date: n.date,
+              ref: n.noteNumber,
+              particulars: `${n.type === 'debit_note' ? 'Debit Note' : 'Credit Note'}${billRef} · ${n.reason.replace('_', ' ')}`,
+              debit: n.type === 'debit_note' ? n.totalAmount || 0 : 0,
+              credit: n.type === 'credit_note' ? n.totalAmount || 0 : 0,
+            });
+          }
+        });
+
         entries.sort((a, b) => a.date.localeCompare(b.date));
         let running = 0;
         let totalDr = 0;
@@ -370,19 +413,45 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
 
       case 'dual_costing_profit': {
         const orderBills = scopedBills.filter((b) => (b.totalSaleAmount || 0) > 0);
+        // Compute Credit/Debit Note adjustment per linked bill
+        const getNoteAdjustmentForBill = (b: Bill): number => {
+          return scopedNotes.reduce((adj, n) => {
+            const linked =
+              (n.originalBillId && n.originalBillId === b.id) ||
+              (n.originalBillNumber &&
+                n.originalBillNumber.trim().toLowerCase() === b.billNumber.trim().toLowerCase());
+            if (!linked) return adj;
+            if (n.partyType === 'customer') {
+              return adj + (n.type === 'credit_note' ? -(n.totalAmount || 0) : n.totalAmount || 0);
+            }
+            // Manufacturer debit note reduces factory cost (increases profit); credit note increases cost
+            return adj + (n.type === 'debit_note' ? n.totalAmount || 0 : -(n.totalAmount || 0));
+          }, 0);
+        };
+
         const totSale = orderBills.reduce((s, b) => s + (b.totalSaleAmount || 0), 0);
         const totCost = orderBills.reduce((s, b) => s + (b.totalCostAmount || 0), 0);
         const totDye = orderBills.reduce((s, b) => s + (b.stereoDyeCost || 0), 0);
-        const totProfit = orderBills.reduce((s, b) => s + ((b.totalSaleAmount || 0) - (b.totalCostAmount || 0) - (b.stereoDyeCost || 0)), 0);
+        const totNoteAdj = orderBills.reduce((s, b) => s + getNoteAdjustmentForBill(b), 0);
+        const totProfit = orderBills.reduce(
+          (s, b) =>
+            s +
+            ((b.totalSaleAmount || 0) -
+              (b.totalCostAmount || 0) -
+              (b.stereoDyeCost || 0) +
+              getNoteAdjustmentForBill(b)),
+          0
+        );
         const avgMargin = totSale > 0 ? ((totProfit / totSale) * 100).toFixed(1) : '0.0';
 
         return {
           title: 'Order-Wise Dual-Costing & Net Profit Report',
-          headers: ['Date', 'Bill No', 'Customer', 'Manufacturer', 'Sale Value', 'Factory Cost', 'Dye Cost', 'Net Profit', 'Margin %'],
-          numericCols: [4, 5, 6, 7],
+          headers: ['Date', 'Bill No', 'Customer', 'Manufacturer', 'Sale Value', 'Factory Cost', 'Dye Cost', 'CN/DN Adj', 'Net Profit', 'Margin %'],
+          numericCols: [4, 5, 6, 7, 8],
           rows: orderBills.map((b) => {
             const dye = b.stereoDyeCost || 0;
-            const profit = (b.totalSaleAmount || 0) - (b.totalCostAmount || 0) - dye;
+            const noteAdj = getNoteAdjustmentForBill(b);
+            const profit = (b.totalSaleAmount || 0) - (b.totalCostAmount || 0) - dye + noteAdj;
             const pct = b.totalSaleAmount > 0 ? `${((profit / b.totalSaleAmount) * 100).toFixed(1)}%` : '0.0%';
             return [
               formatDate(b.date),
@@ -392,6 +461,7 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
               b.totalSaleAmount || 0,
               b.totalCostAmount || 0,
               dye,
+              noteAdj,
               profit,
               pct,
             ];
@@ -399,8 +469,8 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
           metrics: [
             { label: 'Gross Sale Value', value: formatCurrency(totSale) },
             { label: 'Factory + Dye Cost', value: formatCurrency(totCost + totDye) },
-            { label: 'Net Realized Profit', value: formatCurrency(totProfit) },
-            { label: 'Blended Margin', value: `${avgMargin}%` },
+            { label: 'CN/DN Adjustments', value: formatCurrency(totNoteAdj) },
+            { label: 'Net Realized Profit', value: `${formatCurrency(totProfit)} (${avgMargin}%)` },
           ],
         };
       }
@@ -541,12 +611,21 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
       }
 
       case 'ca_gst_export': {
-        // Strictly Series 1 GST Only
+        // Strictly Series 1 GST Only (Zero Non-GST Vault Data)
         const gstBills = scopedBills.filter((b) => !isVaultBill(b));
-        const outputGst = gstBills.reduce((s, b) => s + (b.gstAmountSale || 0), 0);
+        const gstNotes = scopedNotes.filter((n) => !isNoteVault(n));
+        const cnOutputGstAdj = gstNotes
+          .filter((n) => n.partyType === 'customer')
+          .reduce((s, n) => s + (n.type === 'credit_note' ? -(n.gstAmount || 0) : n.gstAmount || 0), 0);
+        const dnInputGstAdj = gstNotes
+          .filter((n) => n.partyType === 'manufacturer')
+          .reduce((s, n) => s + (n.type === 'debit_note' ? -(n.gstAmount || 0) : n.gstAmount || 0), 0);
+
+        const outputGst = gstBills.reduce((s, b) => s + (b.gstAmountSale || 0), 0) + cnOutputGstAdj;
         const inputGst =
           gstBills.reduce((s, b) => s + (b.gstAmountCost || 0), 0) +
-          scopedExpenses.filter((e) => e.isGstDeductible).reduce((s, e) => s + (e.gstAmount || 0), 0);
+          scopedExpenses.filter((e) => e.isGstDeductible).reduce((s, e) => s + (e.gstAmount || 0), 0) +
+          dnInputGstAdj;
         const taxableOut = gstBills.reduce((s, b) => s + (b.subtotalSale || 0), 0);
 
         return {
@@ -569,15 +648,15 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
             ];
           }),
           metrics: [
-            { label: 'GST Invoices (Series 1)', value: String(gstBills.length) },
+            { label: 'GST Invoices / Notes (S1)', value: `${gstBills.length} / ${gstNotes.length}` },
             { label: 'Taxable Turnover', value: formatCurrency(taxableOut) },
-            { label: 'Output GST / Input ITC', value: `${formatCurrency(outputGst)} / ${formatCurrency(inputGst)}` },
+            { label: 'Net Output GST / Input ITC', value: `${formatCurrency(outputGst)} / ${formatCurrency(inputGst)}` },
             { label: 'Net GST Payable', value: formatCurrency(Math.max(0, outputGst - inputGst)) },
           ],
         };
       }
     }
-  }, [reportType, scopedBills, scopedNotes, scopedExpenses, parties, selectedPartyId, effectiveSeries, startDate]);
+  }, [reportType, scopedBills, scopedNotes, scopedExpenses, parties, selectedPartyId, effectiveSeries, startDate, endDate, bills]);
 
   // 1-Click Export PDF (jsPDF + autoTable)
   const handleExportPdf = () => {
@@ -639,6 +718,203 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
     notifyChangesSaved(`Exported Excel: ${reportData.title}`);
   };
 
+  // Dedicated 1-Click CA GST Export Pack (Strictly Series 1 Regular GST Only — Zero Non-GST Vault Data)
+  const handleDownloadCaGstPack = () => {
+    const inRange = (d?: string) => {
+      const iso = (d || '').slice(0, 10);
+      if (!iso) return false;
+      if (startDate && iso < startDate) return false;
+      if (endDate && iso > endDate) return false;
+      return true;
+    };
+
+    const gstBills = bills.filter((b) => !isVaultBill(b) && inRange(b.date));
+    const gstSales = gstBills.filter((b) => (b.totalSaleAmount || 0) > 0);
+    const gstPurchases = gstBills.filter((b) => (b.totalCostAmount || 0) > 0);
+    const gstNotes = creditDebitNotes.filter((n) => n.status !== 'cancelled' && !isNoteVault(n) && inRange(n.date));
+    const gstExpenses = expenses.filter((e) => e.isGstDeductible && inRange(e.date));
+
+    const salesSheetRows = gstSales.map((b) => {
+      const gst = b.gstAmountSale || 0;
+      const half = Math.round(gst / 2);
+      return {
+        Date: formatDate(b.date),
+        'Invoice No': b.billNumber,
+        'Master Ref': b.masterRefNo || '',
+        'Customer Name': b.customerName,
+        GSTIN: b.customerGstin || 'B2C / Unregistered',
+        'Taxable Value (₹)': b.subtotalSale || 0,
+        'CGST (₹)': half,
+        'SGST (₹)': gst - half,
+        'Total GST (₹)': gst,
+        'Invoice Total (₹)': b.totalSaleAmount || 0,
+      };
+    });
+
+    const purchaseSheetRows = [
+      ...gstPurchases.map((b) => {
+        const gst = b.gstAmountCost || 0;
+        const half = Math.round(gst / 2);
+        return {
+          Date: formatDate(b.date),
+          'Bill / Voucher No': b.billNumber,
+          'Supplier / Mill': b.manufacturerName,
+          GSTIN: b.manufacturerGstin || '',
+          Category: 'Factory Purchase',
+          'Taxable Cost (₹)': b.subtotalCost || 0,
+          'CGST ITC (₹)': half,
+          'SGST ITC (₹)': gst - half,
+          'Total Input GST (₹)': gst,
+          'Total Bill (₹)': b.totalCostAmount || 0,
+        };
+      }),
+      ...gstExpenses.map((e) => {
+        const gst = e.gstAmount || 0;
+        const half = Math.round(gst / 2);
+        return {
+          Date: formatDate(e.date),
+          'Bill / Voucher No': e.id,
+          'Supplier / Mill': e.title,
+          GSTIN: '',
+          Category: e.category || 'GST Expense',
+          'Taxable Cost (₹)': Math.max(0, (e.amount || 0) - gst),
+          'CGST ITC (₹)': half,
+          'SGST ITC (₹)': gst - half,
+          'Total Input GST (₹)': gst,
+          'Total Bill (₹)': e.amount || 0,
+        };
+      }),
+    ];
+
+    const notesSheetRows = gstNotes.map((n) => ({
+      Date: formatDate(n.date),
+      'Note No': n.noteNumber,
+      Type: n.type === 'credit_note' ? 'Credit Note' : 'Debit Note',
+      'Party Side': n.partyType === 'customer' ? 'Customer' : 'Supplier',
+      'Party Name': n.partyName,
+      GSTIN: n.partyGstin || '',
+      'Original Bill No': n.originalBillNumber || '',
+      Reason: n.reason,
+      'Taxable (₹)': n.taxableAmount || 0,
+      'GST Rate (%)': n.gstRate || 0,
+      'GST Amount (₹)': n.gstAmount || 0,
+      'Total Amount (₹)': n.totalAmount || 0,
+    }));
+
+    const bankEntryRows: Array<Record<string, any>> = [];
+    // Include strictly Series 1 GST Bill Bank Receipts & Payouts
+    bills
+      .filter((b) => !isVaultBill(b))
+      .forEach((b) => {
+        (b.customerPayments || []).forEach((p) => {
+          if (inRange(p.date) && p.mode !== 'cash') {
+            bankEntryRows.push({
+              Date: formatDate(p.date),
+              Direction: 'Receipt (In)',
+              Party: b.customerName,
+              'Linked Bill': b.billNumber,
+              Mode: p.mode.toUpperCase(),
+              'UTR / Reference': p.referenceNo || '',
+              'Amount (₹)': p.amount || 0,
+              Series: 'Series 1 GST',
+            });
+          }
+        });
+        (b.manufacturerPayments || []).forEach((p) => {
+          if (inRange(p.date) && p.mode !== 'cash') {
+            bankEntryRows.push({
+              Date: formatDate(p.date),
+              Direction: 'Payout (Out)',
+              Party: b.manufacturerName,
+              'Linked Bill': b.billNumber,
+              Mode: p.mode.toUpperCase(),
+              'UTR / Reference': p.referenceNo || '',
+              'Amount (₹)': p.amount || 0,
+              Series: 'Series 1 GST',
+            });
+          }
+        });
+      });
+
+    // Include strictly Series 1 GST reconciled bank statement rows (zero Non-GST Vault rows)
+    try {
+      const savedBank = JSON.parse(localStorage.getItem(BANK_HISTORY_STORAGE_KEY) || '{}');
+      if (Array.isArray(savedBank.transactions)) {
+        savedBank.transactions.forEach((t: any) => {
+          if (t.ledgerSeries === 'non_gst') return;
+          if (!inRange(t.date)) return;
+          bankEntryRows.push({
+            Date: formatDate(t.date),
+            Direction: t.type === 'credit' ? 'Bank Deposit' : 'Bank Withdrawal',
+            Party: t.matchedPartyName || t.expenseCategory || t.description?.slice(0, 40) || 'Bank Entry',
+            'Linked Bill': t.matchedBillId || '',
+            Mode: 'BANK_STATEMENT',
+            'UTR / Reference': t.referenceNo || '',
+            'Amount (₹)': t.amount || 0,
+            Series: 'Series 1 GST',
+          });
+        });
+      }
+    } catch {
+      // ignore malformed cache
+    }
+
+    const totalOutputGst =
+      gstSales.reduce((s, b) => s + (b.gstAmountSale || 0), 0) +
+      gstNotes
+        .filter((n) => n.partyType === 'customer')
+        .reduce((s, n) => s + (n.type === 'credit_note' ? -(n.gstAmount || 0) : n.gstAmount || 0), 0);
+
+    const totalInputGst =
+      gstPurchases.reduce((s, b) => s + (b.gstAmountCost || 0), 0) +
+      gstExpenses.reduce((s, e) => s + (e.gstAmount || 0), 0) +
+      gstNotes
+        .filter((n) => n.partyType === 'manufacturer')
+        .reduce((s, n) => s + (n.type === 'debit_note' ? -(n.gstAmount || 0) : n.gstAmount || 0), 0);
+
+    const summaryRows = [
+      { Metric: 'Report Scope', Value: 'Series 1 Regular GST Only (Zero Non-GST Vault Records)' },
+      { Metric: 'Period', Value: `${formatDate(startDate)} to ${formatDate(endDate)}` },
+      { Metric: 'Total GST Sales Invoices', Value: gstSales.length },
+      { Metric: 'Total Taxable Sales (₹)', Value: gstSales.reduce((s, b) => s + (b.subtotalSale || 0), 0) },
+      { Metric: 'Net Output GST Liability (₹)', Value: totalOutputGst },
+      { Metric: 'Total GST Purchases & Expenses', Value: purchaseSheetRows.length },
+      { Metric: 'Net Input GST Credit / ITC (₹)', Value: totalInputGst },
+      { Metric: 'GST Credit & Debit Notes Count', Value: gstNotes.length },
+      { Metric: 'GST Bank Entries Count', Value: bankEntryRows.length },
+      { Metric: 'Net GST Payable (₹)', Value: Math.max(0, totalOutputGst - totalInputGst) },
+    ];
+
+    const wb = XLSX.utils.book_new();
+    const mkSheet = (rows: any[], emptyCols: string[]) =>
+      XLSX.utils.json_to_sheet(rows.length > 0 ? rows : [Object.fromEntries(emptyCols.map((c) => [c, '']))]);
+
+    XLSX.utils.book_append_sheet(wb, mkSheet(summaryRows, ['Metric', 'Value']), 'GSTR_Summary');
+    XLSX.utils.book_append_sheet(
+      wb,
+      mkSheet(salesSheetRows, ['Date', 'Invoice No', 'Customer Name', 'GSTIN', 'Taxable Value (₹)', 'Total GST (₹)', 'Invoice Total (₹)']),
+      'GST_Sales_Register'
+    );
+    XLSX.utils.book_append_sheet(
+      wb,
+      mkSheet(purchaseSheetRows, ['Date', 'Bill / Voucher No', 'Supplier / Mill', 'GSTIN', 'Taxable Cost (₹)', 'Total Input GST (₹)', 'Total Bill (₹)']),
+      'GST_Purchase_Register'
+    );
+    XLSX.utils.book_append_sheet(
+      wb,
+      mkSheet(notesSheetRows, ['Date', 'Note No', 'Type', 'Party Name', 'Original Bill No', 'Taxable (₹)', 'GST Amount (₹)', 'Total Amount (₹)']),
+      'GST_Credit_Debit_Notes'
+    );
+    XLSX.utils.book_append_sheet(
+      wb,
+      mkSheet(bankEntryRows, ['Date', 'Direction', 'Party', 'Linked Bill', 'Mode', 'UTR / Reference', 'Amount (₹)', 'Series']),
+      'GST_Bank_Entries'
+    );
+
+    XLSX.writeFile(wb, `Jainam_ERP_CA_GST_Pack_Series1_${startDate}_to_${endDate}.xlsx`);
+    notifyChangesSaved('Downloaded CA GST Export Pack (Series 1 Only — Zero Vault Data)');
+  };
+
   if (!isOpen) return null;
 
   const activeMeta = REPORT_OPTIONS.find((r) => r.id === reportType);
@@ -656,7 +932,16 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
               {activeMeta?.subtitle}
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+            <button
+              type="button"
+              onClick={handleDownloadCaGstPack}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              title="Exports multi-sheet Excel pack with strictly Series 1 GST Sales, Purchases, Credit/Debit Notes, and GST Bank Entries"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
+              <span>Download CA GST Export Pack (Series 1 Only)</span>
+            </button>
             <button
               type="button"
               onClick={handleExportPdf}

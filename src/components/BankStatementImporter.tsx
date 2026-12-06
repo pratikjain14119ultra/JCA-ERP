@@ -207,19 +207,29 @@ function savePostedKeys(keys: Set<string>): void {
 }
 
 /**
- * Compute FIFO open invoice settlement plan for a party
+ * Compute FIFO open invoice settlement plan for a party with strict 3-series separation
+ * (GST payments settle Series 1 GST bills; Non-GST payments settle Series 2 Vault bills)
  */
 function computeFifoPlan(
   partyId: string | undefined,
   txType: 'credit' | 'debit',
   amount: number,
-  bills: Bill[]
+  bills: Bill[],
+  preferredSeries?: 'gst' | 'non_gst'
 ): { allocations: FifoAllocation[]; ledgerSeries: 'gst' | 'non_gst' } {
   if (!partyId || amount <= 0) {
-    return { allocations: [], ledgerSeries: 'gst' };
+    return { allocations: [], ledgerSeries: preferredSeries || 'gst' };
   }
 
-  const openBills = bills
+  const getBillSeries = (bill: Bill): 'gst' | 'non_gst' => {
+    const isVault = Boolean(
+      bill.isNonGstVault ||
+        (txType === 'credit' ? bill.customerTaxType === 'non_gst' : bill.manufacturerTaxType === 'non_gst')
+    );
+    return isVault ? 'non_gst' : 'gst';
+  };
+
+  const partyOpenBills = bills
     .filter((b) => {
       if (txType === 'credit') {
         return b.customerId === partyId && (b.customerBalanceDue || 0) > 0;
@@ -227,6 +237,11 @@ function computeFifoPlan(
       return b.manufacturerId === partyId && (b.manufacturerBalanceDue || 0) > 0;
     })
     .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+
+  const seriesToMatch: 'gst' | 'non_gst' =
+    preferredSeries || (partyOpenBills.length > 0 ? getBillSeries(partyOpenBills[0]) : 'gst');
+
+  const openBills = partyOpenBills.filter((b) => getBillSeries(b) === seriesToMatch);
 
   let remaining = amount;
   const allocations: FifoAllocation[] = [];
@@ -236,25 +251,19 @@ function computeFifoPlan(
     const due = txType === 'credit' ? bill.customerBalanceDue : bill.manufacturerBalanceDue;
     if (due <= 0) continue;
     const alloc = Math.min(remaining, due);
-    const isVault = Boolean(
-      bill.isNonGstVault ||
-        (txType === 'credit' ? bill.customerTaxType === 'non_gst' : bill.manufacturerTaxType === 'non_gst')
-    );
+    const billSeries = getBillSeries(bill);
 
     allocations.push({
       billId: bill.id,
       billNumber: bill.billNumber,
       billDate: bill.date,
       allocatedAmount: Math.round(alloc * 100) / 100,
-      ledgerSeries: isVault ? 'non_gst' : 'gst',
+      ledgerSeries: billSeries,
     });
     remaining -= alloc;
   }
 
-  const primarySeries: 'gst' | 'non_gst' =
-    allocations.length > 0 ? allocations[0].ledgerSeries : 'gst';
-
-  return { allocations, ledgerSeries: primarySeries };
+  return { allocations, ledgerSeries: seriesToMatch };
 }
 
 export const BankStatementImporter: React.FC<BankStatementImporterProps> = ({
@@ -395,13 +404,13 @@ export const BankStatementImporter: React.FC<BankStatementImporterProps> = ({
           }
         }
 
-        // 3. FIFO Invoice Settlement & 3-Series Routing
+        // 3. FIFO Invoice Settlement & Strict 3-Series Separation
         const fifo =
           targetType !== 'expense' && matchedParty
-            ? computeFifoPlan(matchedParty.id, txType, amount, bills)
+            ? computeFifoPlan(matchedParty.id, txType, amount, bills, ledgerSeries)
             : { allocations: [], ledgerSeries };
 
-        const finalSeries = fifo.allocations.length > 0 ? fifo.ledgerSeries : ledgerSeries;
+        const finalSeries = fifo.ledgerSeries;
 
         return {
           id: `btx-${Date.now()}-${idx}`,
@@ -698,8 +707,9 @@ export const BankStatementImporter: React.FC<BankStatementImporterProps> = ({
     const party = parties.find((p) => p.id === value);
     if (!party) return;
 
-    const fifo = computeFifoPlan(party.id, targetTx.type, targetTx.amount, bills);
-    const series = fifo.allocations.length > 0 ? fifo.ledgerSeries : party.taxPreference === 'non_gst' ? 'non_gst' : 'gst';
+    const preferredSeries: 'gst' | 'non_gst' = party.taxPreference === 'non_gst' ? 'non_gst' : 'gst';
+    const fifo = computeFifoPlan(party.id, targetTx.type, targetTx.amount, bills, preferredSeries);
+    const series = fifo.ledgerSeries;
     const roleType = party.type === 'manufacturer' ? 'manufacturer' : 'customer';
 
     learnRuleFromTransaction(targetTx, party, roleType, undefined, series);
@@ -708,8 +718,8 @@ export const BankStatementImporter: React.FC<BankStatementImporterProps> = ({
     setTransactions((prev) =>
       prev.map((t) => {
         if (t.id === txId || (t.status === 'pending' && !t.matchedPartyId && sig.pattern.length >= 4 && t.description.toLowerCase().includes(sig.pattern))) {
-          const rowFifo = computeFifoPlan(party.id, t.type, t.amount, bills);
-          const rowSeries = rowFifo.allocations.length > 0 ? rowFifo.ledgerSeries : series;
+          const rowFifo = computeFifoPlan(party.id, t.type, t.amount, bills, series);
+          const rowSeries = rowFifo.ledgerSeries;
           return {
             ...t,
             targetType: roleType,
