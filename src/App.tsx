@@ -41,7 +41,6 @@ import { BulkWhatsAppModal } from './components/BulkWhatsAppModal';
 import { MasterFeatureCatalogModal } from './components/MasterFeatureCatalogModal';
 import { UpdateUtilityModal } from './components/UpdateUtilityModal';
 import { OnboardingChecklistModal } from './components/OnboardingChecklistModal';
-import { GuidedTourWidget } from './components/GuidedTourWidget';
 import { UpdateDialog } from './components/VersionUpdateNotifier';
 import { GlobalCommandPalette } from './components/GlobalCommandPalette';
 import { AdminControlHub } from './components/AdminControlHub';
@@ -50,6 +49,8 @@ import { RecentActionsModal } from './components/RecentActionsModal';
 import { RecentBulkActionToast } from './components/RecentBulkActionToast';
 import { AutomatedBillExtractorModal } from './components/AutomatedBillExtractorModal';
 import { BulkQueueReviewModal } from './components/BulkQueueReviewModal';
+import { SmartInvoiceImporter } from './components/SmartInvoiceImporter';
+import { ReportsCenterModal } from './components/ReportsCenterModal';
 import { LowStockLoginToast } from './components/LowStockLoginToast';
 import { ShieldCheck, X, AlertTriangle, Lock } from 'lucide-react';
 import { saveAutoSnapshot, getAutoSnapshots, DataSnapshot, AppStateSnapshotData } from './utils/snapshotManager';
@@ -71,6 +72,7 @@ import { getActiveRoleId, getAllRoles, checkModulePermission, AppPermissionModul
 import { CURRENT_APP_VERSION, isAppInReadOnlyMode } from './utils/VersionManager';
 import { useStartupIntegrityCheck } from './hooks/useStartupIntegrityCheck';
 import { initDatabase } from './utils/database';
+import { loadErpStateFromDisk, saveErpStateToDisk } from './utils/persistenceEngine';
 
 function serializeBillsForStorage(billsList: Bill[], pin: string): any[] {
   return billsList.map((b) => {
@@ -565,10 +567,19 @@ export default function App() {
   const [isMigrateModalOpen, setIsMigrateModalOpen] = useState<boolean>(false);
   const [isAutoExtractorOpen, setIsAutoExtractorOpen] = useState<boolean>(false);
   const [isBulkQueueOpen, setIsBulkQueueOpen] = useState<boolean>(false);
+  const [isSmartImporterOpen, setIsSmartImporterOpen] = useState<boolean>(false);
+  const [smartImporterInitialFiles, setSmartImporterInitialFiles] = useState<File[] | undefined>(undefined);
+  const [isReportsCenterOpen, setIsReportsCenterOpen] = useState<boolean>(false);
   const [autoExtractorDocType, setAutoExtractorDocType] = useState<'sales_bill' | 'purchase_bill'>('sales_bill');
   const [globalSearchQuery, setGlobalSearchQuery] = useState<string>('');
   const [preselectedWhatsAppBillIds, setPreselectedWhatsAppBillIds] = useState<string[]>([]);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
+
+  const handleOpenSmartImporter = (files?: File[], docType: 'sales_bill' | 'purchase_bill' = 'sales_bill') => {
+    setAutoExtractorDocType(docType);
+    setSmartImporterInitialFiles(files && files.length > 0 ? files : undefined);
+    setIsSmartImporterOpen(true);
+  };
 
   // Global Keyboard Shortcut for Command Palette (Cmd+K / Ctrl+K)
   useEffect(() => {
@@ -606,10 +617,8 @@ export default function App() {
   // Listen for global open_bill_extractor custom event
   useEffect(() => {
     const handleOpenExtractor = (e: any) => {
-      if (e.detail?.docType) {
-        setAutoExtractorDocType(e.detail.docType);
-      }
-      setIsAutoExtractorOpen(true);
+      const docType = e.detail?.docType === 'purchase_bill' ? 'purchase_bill' : 'sales_bill';
+      handleOpenSmartImporter(undefined, docType);
     };
     window.addEventListener('open_bill_extractor', handleOpenExtractor);
     return () => window.removeEventListener('open_bill_extractor', handleOpenExtractor);
@@ -618,7 +627,7 @@ export default function App() {
   // Listen for global open_bulk_queue_wizard custom event
   useEffect(() => {
     const handleOpenBulkQueue = () => {
-      setIsBulkQueueOpen(true);
+      handleOpenSmartImporter(undefined, 'sales_bill');
     };
     window.addEventListener('open_bulk_queue_wizard', handleOpenBulkQueue);
     return () => window.removeEventListener('open_bulk_queue_wizard', handleOpenBulkQueue);
@@ -745,7 +754,7 @@ export default function App() {
   const handleExportAllData = () => {
     const exportPayload = {
       exportDate: new Date().toISOString(),
-      version: 'v2.4',
+      version: `v${CURRENT_APP_VERSION}`,
       appState: getCurrentAppState(),
     };
     const jsonStr = JSON.stringify(exportPayload, null, 2);
@@ -758,9 +767,120 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
-  // Bill Sequence State
-  const [billPrefix, setBillPrefix] = useState<string>('JP-2627-');
-  const [nextBillSeq, setNextBillSeq] = useState<number>(1);
+  // Bill Sequence State (Persisted to LocalStorage & derived from existing bills if absent)
+  const [billPrefix, setBillPrefix] = useState<string>(() => {
+    if (typeof window === 'undefined') return 'JP-2627-';
+    return localStorage.getItem('jainam_bill_prefix') || 'JP-2627-';
+  });
+  const [nextBillSeq, setNextBillSeq] = useState<number>(() => {
+    if (typeof window === 'undefined') return 1;
+    const savedSeq = parseInt(localStorage.getItem('jainam_next_bill_seq') || '', 10);
+    if (!Number.isNaN(savedSeq) && savedSeq >= 1) return savedSeq;
+    const maxFromBills = bills.reduce((max, b) => {
+      const m = String(b.billNumber || '').match(/(\d+)\s*$/);
+      const num = m ? parseInt(m[1], 10) : 0;
+      return num > max ? num : max;
+    }, 0);
+    return maxFromBills + 1;
+  });
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('jainam_bill_prefix', billPrefix);
+    }
+  }, [billPrefix]);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('jainam_next_bill_seq', String(nextBillSeq));
+    }
+  }, [nextBillSeq]);
+
+  // Hydrate from local disk (/api/db or Electron IPC) once if browser cache is completely empty
+  const hasHydratedDiskRef = React.useRef(false);
+  useEffect(() => {
+    if (hasHydratedDiskRef.current) return;
+    hasHydratedDiskRef.current = true;
+    const hasLocalBills = Boolean(localStorage.getItem('jainam_bills_data'));
+    const hasLocalParties = Boolean(localStorage.getItem('jainam_parties_data'));
+    if (hasLocalBills || hasLocalParties) return;
+
+    loadErpStateFromDisk()
+      .then((disk) => {
+        if (!disk) return;
+        const activePin = localStorage.getItem('jainam_nongst_pin') || '1234';
+        if (Array.isArray(disk.bills) && disk.bills.length > 0) {
+          setBills(deserializeBillsFromStorage(disk.bills, activePin));
+        }
+        if (Array.isArray(disk.parties) && disk.parties.length > 0) {
+          setParties(disk.parties);
+        }
+        const diskInv = Array.isArray(disk.inventory) ? disk.inventory : disk.inventoryItems;
+        if (Array.isArray(diskInv) && diskInv.length > 0) {
+          setInventory(diskInv);
+        }
+        if (Array.isArray(disk.expenses) && disk.expenses.length > 0) {
+          setExpenses(disk.expenses);
+        }
+        if (Array.isArray(disk.deliveryChallans) && disk.deliveryChallans.length > 0) {
+          setDeliveryChallans(disk.deliveryChallans);
+        }
+        if (Array.isArray(disk.creditDebitNotes) && disk.creditDebitNotes.length > 0) {
+          setCreditDebitNotes(disk.creditDebitNotes);
+        }
+        if (Array.isArray(disk.recurringBills) && disk.recurringBills.length > 0) {
+          setRecurringBills(disk.recurringBills);
+        }
+        if (typeof disk.billPrefix === 'string' && disk.billPrefix.trim()) {
+          setBillPrefix(disk.billPrefix);
+        }
+        if (typeof disk.nextBillSeq === 'number' && disk.nextBillSeq >= 1) {
+          setNextBillSeq(disk.nextBillSeq);
+        }
+      })
+      .catch((err) => console.warn('[PersistenceEngine] Startup disk hydration notice:', err));
+  }, []);
+
+  // Debounced background sync to local disk (/api/db + SQLite relational sync + Electron IPC)
+  const diskSyncInitialSkipRef = React.useRef(true);
+  useEffect(() => {
+    if (diskSyncInitialSkipRef.current) {
+      diskSyncInitialSkipRef.current = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      saveErpStateToDisk({
+        bills: serializeBillsForStorage(bills, nonGstPin),
+        parties,
+        inventory,
+        inventoryItems: inventory,
+        inventoryMovements,
+        catalogProducts,
+        expenses,
+        fixedDeposits,
+        deliveryChallans,
+        creditDebitNotes,
+        recurringBills,
+        billPrefix,
+        nextBillSeq,
+      }).catch((err) => console.warn('[PersistenceEngine] Background disk sync notice:', err));
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [
+    bills,
+    parties,
+    inventory,
+    inventoryMovements,
+    catalogProducts,
+    expenses,
+    fixedDeposits,
+    deliveryChallans,
+    creditDebitNotes,
+    recurringBills,
+    billPrefix,
+    nextBillSeq,
+    nonGstPin,
+  ]);
 
   // 24-Hour Automated Backup Toast State
   const [autoBackupToast, setAutoBackupToast] = useState<{ show: boolean; filename: string; timestamp: string } | null>(null);
@@ -881,9 +1001,9 @@ export default function App() {
     return true;
   });
 
-  // Pending Followups Count
-  const pendingFollowupsCount = bills.filter(
-    (b) => b.customerBalanceDue > 0 || b.orderStatus === 'pending' || b.orderStatus === 'in_production'
+  // Pending Followups Count (respects Stealth Vault visibility)
+  const pendingFollowupsCount = visibleBills.filter(
+    (b) => (b.customerBalanceDue || 0) > 0 || b.orderStatus === 'pending' || b.orderStatus === 'in_production'
   ).length;
 
   // Add Customer Payment Receipt
@@ -891,20 +1011,22 @@ export default function App() {
     billId: string,
     payment: Omit<CustomerPayment, 'id'>
   ) => {
+    const newPaymentId = `cp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const newPayment: CustomerPayment = {
+      ...payment,
+      id: newPaymentId,
+    };
+
     setBills((prev) =>
       prev.map((b) => {
         if (b.id !== billId) return b;
 
-        const newPayment: CustomerPayment = {
-          ...payment,
-          id: `cp-${Date.now()}`,
-        };
-
-        const updatedPaid = b.customerPaidAmount + payment.amount;
-        const updatedBal = Math.max(0, b.totalSaleAmount - updatedPaid);
+        const existingPayments = Array.isArray(b.customerPayments) ? b.customerPayments : [];
+        const updatedPaid = (b.customerPaidAmount || 0) + payment.amount;
+        const updatedBal = Math.max(0, (b.totalSaleAmount || 0) - updatedPaid);
 
         const newAuditLog = {
-          id: `audit-${Date.now()}`,
+          id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
           timestamp: new Date().toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }),
           user: 'System/User',
           action: 'Customer Payment Logged',
@@ -921,18 +1043,20 @@ export default function App() {
               : updatedPaid > 0
               ? 'partially_paid'
               : 'unpaid',
-          customerPayments: [...b.customerPayments, newPayment],
+          customerPayments: [...existingPayments, newPayment],
           auditTrail: [newAuditLog, ...(b.auditTrail || [])],
         };
       })
     );
 
-    // Keep selected bill synced in detail modal
-    if (selectedBill && selectedBill.id === billId) {
-      const newPaid = selectedBill.customerPaidAmount + payment.amount;
-      const newBal = Math.max(0, selectedBill.totalSaleAmount - newPaid);
-      setSelectedBill({
-        ...selectedBill,
+    // Keep selected bill synced in detail modal safely via functional updater
+    setSelectedBill((prev) => {
+      if (!prev || prev.id !== billId) return prev;
+      const existingPayments = Array.isArray(prev.customerPayments) ? prev.customerPayments : [];
+      const newPaid = (prev.customerPaidAmount || 0) + payment.amount;
+      const newBal = Math.max(0, (prev.totalSaleAmount || 0) - newPaid);
+      return {
+        ...prev,
         customerPaidAmount: newPaid,
         customerBalanceDue: newBal,
         customerPaymentStatus:
@@ -941,12 +1065,9 @@ export default function App() {
             : newPaid > 0
             ? 'partially_paid'
             : 'unpaid',
-        customerPayments: [
-          ...selectedBill.customerPayments,
-          { ...payment, id: `cp-${Date.now()}` },
-        ],
-      });
-    }
+        customerPayments: [...existingPayments, newPayment],
+      };
+    });
 
     recordOfflineAction('PAYMENT', `Received Customer Payment ${formatCurrency(payment.amount)} (Ref: ${payment.referenceNo || 'Cash/Bank'})`);
   };
@@ -956,17 +1077,19 @@ export default function App() {
     billId: string,
     payment: Omit<ManufacturerPayment, 'id'>
   ) => {
+    const newPaymentId = `mp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const newPayment: ManufacturerPayment = {
+      ...payment,
+      id: newPaymentId,
+    };
+
     setBills((prev) =>
       prev.map((b) => {
         if (b.id !== billId) return b;
 
-        const newPayment: ManufacturerPayment = {
-          ...payment,
-          id: `mp-${Date.now()}`,
-        };
-
-        const updatedPaid = b.manufacturerPaidAmount + payment.amount;
-        const updatedBal = Math.max(0, b.totalCostAmount - updatedPaid);
+        const existingPayments = Array.isArray(b.manufacturerPayments) ? b.manufacturerPayments : [];
+        const updatedPaid = (b.manufacturerPaidAmount || 0) + payment.amount;
+        const updatedBal = Math.max(0, (b.totalCostAmount || 0) - updatedPaid);
 
         return {
           ...b,
@@ -980,16 +1103,18 @@ export default function App() {
               : updatedPaid > 0
               ? 'partially_paid'
               : 'unpaid',
-          manufacturerPayments: [...b.manufacturerPayments, newPayment],
+          manufacturerPayments: [...existingPayments, newPayment],
         };
       })
     );
 
-    if (selectedBill && selectedBill.id === billId) {
-      const newPaid = selectedBill.manufacturerPaidAmount + payment.amount;
-      const newBal = Math.max(0, selectedBill.totalCostAmount - newPaid);
-      setSelectedBill({
-        ...selectedBill,
+    setSelectedBill((prev) => {
+      if (!prev || prev.id !== billId) return prev;
+      const existingPayments = Array.isArray(prev.manufacturerPayments) ? prev.manufacturerPayments : [];
+      const newPaid = (prev.manufacturerPaidAmount || 0) + payment.amount;
+      const newBal = Math.max(0, (prev.totalCostAmount || 0) - newPaid);
+      return {
+        ...prev,
         manufacturerPaidAmount: newPaid,
         manufacturerBalanceDue: newBal,
         manufacturerPaymentStatus:
@@ -998,12 +1123,9 @@ export default function App() {
             : newPaid > 0
             ? 'partially_paid'
             : 'unpaid',
-        manufacturerPayments: [
-          ...selectedBill.manufacturerPayments,
-          { ...payment, id: `mp-${Date.now()}` },
-        ],
-      });
-    }
+        manufacturerPayments: [...existingPayments, newPayment],
+      };
+    });
 
     recordOfflineAction('PAYMENT', `Paid Manufacturer ${formatCurrency(payment.amount)} (Ref: ${payment.referenceNo || 'Bank'})`);
   };
@@ -1035,7 +1157,7 @@ export default function App() {
 
   // Save/Update Bill
   const handleSaveBill = (savedBill: Bill) => {
-    const isExisting = bills.some((b) => b.id === savedBill.id) || billToEdit !== null;
+    const isExisting = bills.some((b) => b.id === savedBill.id);
 
     setBills((prev) => {
       const exists = prev.some((b) => b.id === savedBill.id);
@@ -1083,50 +1205,81 @@ export default function App() {
       setSelectedBill(savedBill);
     }
 
-    // Check if customer needs to be added or updated with credit limit
+    // Atomic functional Party Master sync (avoids stale-closure duplicates & skips internal placeholders)
     setParties((prev) => {
-      const idx = prev.findIndex((p) => p.id === savedBill.customerId);
-      if (idx < 0) {
-        return [
-          ...prev,
-          {
-            id: savedBill.customerId,
-            name: savedBill.customerName,
-            type: 'customer',
-            city: savedBill.customerCity || '',
-            phone: savedBill.customerWhatsapp || '',
-            whatsappNumbers: savedBill.customerWhatsapp,
-            email: savedBill.customerEmail,
-            gstin: savedBill.customerGstin,
-            address: savedBill.customerAddress,
-            preferredPaymentMode: 'bank_transfer',
-            taxPreference: savedBill.customerTaxType,
-            creditLimit: savedBill.customerCreditLimit,
-          },
-        ];
-      } else if (savedBill.customerCreditLimit !== undefined && prev[idx].creditLimit !== savedBill.customerCreditLimit) {
-        const updated = [...prev];
-        updated[idx] = { ...updated[idx], creditLimit: savedBill.customerCreditLimit };
-        return updated;
-      }
-      return prev;
-    });
+      let next = prev;
+      const isPlaceholderParty = (id?: string, name?: string) => {
+        const cleanId = (id || '').trim().toLowerCase();
+        const cleanName = (name || '').trim().toLowerCase();
+        if (!cleanId || !cleanName) return true;
+        return (
+          cleanId === 'self_warehouse' ||
+          cleanId === 'direct_mill' ||
+          cleanName === 'self / warehouse stock' ||
+          cleanName === 'in-house / mill direct'
+        );
+      };
 
-    // Check if new manufacturer needs to be added
-    if (!parties.some((p) => p.id === savedBill.manufacturerId)) {
-      setParties((prev) => [
-        ...prev,
-        {
-          id: savedBill.manufacturerId,
-          name: savedBill.manufacturerName,
-          type: 'manufacturer',
-          city: savedBill.manufacturerCity || '',
-          phone: '',
-          preferredPaymentMode: savedBill.manufacturerTaxType === 'non_gst' ? 'qr_code' : 'bank_transfer',
-          taxPreference: savedBill.manufacturerTaxType,
-        },
-      ]);
-    }
+      if (!isPlaceholderParty(savedBill.customerId, savedBill.customerName)) {
+        const custLower = savedBill.customerName.trim().toLowerCase();
+        const idx = next.findIndex(
+          (p) =>
+            p.id === savedBill.customerId ||
+            ((p.type === 'customer' || p.type === 'both') && p.name.trim().toLowerCase() === custLower)
+        );
+        if (idx < 0) {
+          next = [
+            ...next,
+            {
+              id: savedBill.customerId,
+              name: savedBill.customerName.trim(),
+              type: 'customer',
+              city: savedBill.customerCity || '',
+              phone: savedBill.customerWhatsapp || '',
+              whatsappNumbers: savedBill.customerWhatsapp,
+              email: savedBill.customerEmail,
+              gstin: savedBill.customerGstin,
+              address: savedBill.customerAddress,
+              preferredPaymentMode: 'bank_transfer',
+              taxPreference: savedBill.customerTaxType,
+              creditLimit: savedBill.customerCreditLimit,
+            },
+          ];
+        } else if (
+          savedBill.customerCreditLimit !== undefined &&
+          next[idx].creditLimit !== savedBill.customerCreditLimit
+        ) {
+          next = [...next];
+          next[idx] = { ...next[idx], creditLimit: savedBill.customerCreditLimit };
+        }
+      }
+
+      if (!isPlaceholderParty(savedBill.manufacturerId, savedBill.manufacturerName)) {
+        const mfgLower = savedBill.manufacturerName.trim().toLowerCase();
+        const mfgExists = next.some(
+          (p) =>
+            p.id === savedBill.manufacturerId ||
+            ((p.type === 'manufacturer' || p.type === 'both') && p.name.trim().toLowerCase() === mfgLower)
+        );
+        if (!mfgExists) {
+          next = [
+            ...next,
+            {
+              id: savedBill.manufacturerId,
+              name: savedBill.manufacturerName.trim(),
+              type: 'manufacturer',
+              city: savedBill.manufacturerCity || '',
+              phone: '',
+              gstin: savedBill.manufacturerGstin,
+              preferredPaymentMode: savedBill.manufacturerTaxType === 'non_gst' ? 'qr_code' : 'bank_transfer',
+              taxPreference: savedBill.manufacturerTaxType,
+            },
+          ];
+        }
+      }
+
+      return next;
+    });
 
     // Automatic Old Stock Deduction & Inventory Movement
     if (!isExisting) {
@@ -1411,34 +1564,56 @@ export default function App() {
     );
   };
 
+  const clearAllErpData = () => {
+    setBills([]);
+    setParties([]);
+    setExpenses([]);
+    setInventory([]);
+    setFixedDeposits([]);
+    setInventoryMovements([]);
+    setDeliveryChallans([]);
+    setCreditDebitNotes([]);
+    setRecurringBills([]);
+    setWhatsappRemindersQueue([]);
+    setNextBillSeq(1);
+    localStorage.setItem('jainam_bills_data', JSON.stringify([]));
+    localStorage.setItem('jainam_parties_data', JSON.stringify([]));
+    localStorage.setItem('jainam_inventory_data', JSON.stringify([]));
+    localStorage.setItem('jainam_inventory_movements', JSON.stringify([]));
+    localStorage.setItem('jainam_expenses_data', JSON.stringify([]));
+    localStorage.setItem('jainam_fds_data', JSON.stringify([]));
+    localStorage.setItem('jainam_artworks_data', JSON.stringify([]));
+    localStorage.setItem('jainam_delivery_challans', JSON.stringify([]));
+    localStorage.setItem('jainam_credit_debit_notes', JSON.stringify([]));
+    localStorage.setItem('jainam_recurring_bills', JSON.stringify([]));
+    localStorage.setItem('whatsapp_reminders_queue', JSON.stringify([]));
+    localStorage.setItem('jainam_next_bill_seq', '1');
+    localStorage.removeItem('jainam_bank_posted_keys');
+    saveErpStateToDisk({
+      bills: [],
+      parties: [],
+      inventory: [],
+      inventoryItems: [],
+      inventoryMovements: [],
+      catalogProducts,
+      expenses: [],
+      fixedDeposits: [],
+      deliveryChallans: [],
+      creditDebitNotes: [],
+      recurringBills: [],
+      billPrefix,
+      nextBillSeq: 1,
+    }).catch(() => {});
+  };
+
   const handleResetAllData = () => {
     if (
       window.confirm(
-        'Are you sure you want to delete all sample bills, parties, expenses, and transaction ledgers to start completely fresh?'
+        'Are you sure you want to delete all bills, parties, expenses, and transaction ledgers to start completely fresh?'
       )
     ) {
       saveAutoSnapshot('Auto-saved before database reset', getCurrentAppState());
-      setBills([]);
-      setParties([]);
-      setExpenses([]);
-      setInventory([]);
-      setFixedDeposits([]);
-      setInventoryMovements([]);
-      setDeliveryChallans([]);
-      setCreditDebitNotes([]);
-      setRecurringBills([]);
-      setWhatsappRemindersQueue([]);
-      localStorage.setItem('jainam_bills_data', JSON.stringify([]));
-      localStorage.setItem('jainam_parties_data', JSON.stringify([]));
-      localStorage.setItem('jainam_inventory_data', JSON.stringify([]));
-      localStorage.setItem('jainam_inventory_movements', JSON.stringify([]));
-      localStorage.setItem('jainam_expenses_data', JSON.stringify([]));
-      localStorage.setItem('jainam_fds_data', JSON.stringify([]));
-      localStorage.setItem('jainam_artworks_data', JSON.stringify([]));
-      localStorage.setItem('jainam_delivery_challans', JSON.stringify([]));
-      localStorage.setItem('jainam_credit_debit_notes', JSON.stringify([]));
-      localStorage.setItem('jainam_recurring_bills', JSON.stringify([]));
-      localStorage.setItem('whatsapp_reminders_queue', JSON.stringify([]));
+      clearAllErpData();
 
       recordAuditLog(
         'FACTORY_RESET',
@@ -1450,7 +1625,7 @@ export default function App() {
         'critical'
       );
 
-      notifyChangesSaved('Database completely reset. All sample data cleared.');
+      notifyChangesSaved('Database completely reset. All records cleared.');
     }
   };
 
@@ -1458,27 +1633,7 @@ export default function App() {
   const handleResetData = () => {
     if (confirm('Clear all data and start completely fresh?')) {
       saveAutoSnapshot('Auto-saved before dataset reset', getCurrentAppState());
-      setBills([]);
-      setParties([]);
-      setExpenses([]);
-      setInventory([]);
-      setFixedDeposits([]);
-      setInventoryMovements([]);
-      setDeliveryChallans([]);
-      setCreditDebitNotes([]);
-      setRecurringBills([]);
-      setWhatsappRemindersQueue([]);
-      localStorage.setItem('jainam_bills_data', JSON.stringify([]));
-      localStorage.setItem('jainam_parties_data', JSON.stringify([]));
-      localStorage.setItem('jainam_inventory_data', JSON.stringify([]));
-      localStorage.setItem('jainam_inventory_movements', JSON.stringify([]));
-      localStorage.setItem('jainam_expenses_data', JSON.stringify([]));
-      localStorage.setItem('jainam_fds_data', JSON.stringify([]));
-      localStorage.setItem('jainam_artworks_data', JSON.stringify([]));
-      localStorage.setItem('jainam_delivery_challans', JSON.stringify([]));
-      localStorage.setItem('jainam_credit_debit_notes', JSON.stringify([]));
-      localStorage.setItem('jainam_recurring_bills', JSON.stringify([]));
-      localStorage.setItem('whatsapp_reminders_queue', JSON.stringify([]));
+      clearAllErpData();
 
       recordAuditLog(
         'FACTORY_RESET',
@@ -1497,7 +1652,7 @@ export default function App() {
   const nextAutoBillNumber = `${billPrefix}${String(nextBillSeq).padStart(3, '0')}`;
 
   return (
-    <div className="min-h-screen bg-[#FAF8F5] text-stone-900 font-sans antialiased flex flex-col">
+    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 font-sans antialiased flex flex-col">
       {/* Enterprise Collapsible Left Navigation Sidebar */}
       <Sidebar
         activeTab={activeTab}
@@ -1531,10 +1686,12 @@ export default function App() {
         onOpenRecentActions={() => setIsRecentActionsOpen(true)}
         onOpenMasterCatalog={() => setIsMasterCatalogOpen(true)}
         onOpenOnboarding={() => setIsOnboardingOpen(true)}
+        onOpenSmartImporter={() => handleOpenSmartImporter(undefined, 'sales_bill')}
+        onOpenReportsCenter={() => setIsReportsCenterOpen(true)}
         isNonGstUnlocked={isNonGstUnlocked}
-        billsCount={bills.length}
-        criticalPendingBillsCount={bills.filter((b) => (b.customerBalanceDue || 0) > 0 && isOverdue(b.dueDate, b.customerBalanceDue)).length}
-        partiesCount={parties.length}
+        billsCount={visibleBills.length}
+        criticalPendingBillsCount={visibleBills.filter((b) => (b.customerBalanceDue || 0) > 0 && isOverdue(b.dueDate, b.customerBalanceDue)).length}
+        partiesCount={visibleParties.length}
         inventoryCount={inventory.length}
         lowStockCount={inventory.filter((i) => i.minAlertThreshold !== undefined && i.minAlertThreshold !== null && Number(i.minAlertThreshold) > 0 && i.currentStockBuyUnit <= i.minAlertThreshold).length}
         pendingFollowupsCount={pendingFollowupsCount}
@@ -1596,28 +1753,16 @@ export default function App() {
             setBillToEdit(null);
             setIsNewBillOpen(true);
           }}
-          onOpenAutoExtractor={() => {
-            setAutoExtractorDocType('sales_bill');
-            setIsAutoExtractorOpen(true);
-          }}
+          onOpenAutoExtractor={() => handleOpenSmartImporter(undefined, 'sales_bill')}
+          onOpenReportsCenter={() => setIsReportsCenterOpen(true)}
           onToggleMobileSidebar={() => setIsMobileSidebarOpen((prev) => !prev)}
           onResetData={handleResetData}
           pendingFollowupsCount={pendingFollowupsCount}
           recurringDueCount={recurringBills.filter((rb) => rb.status === 'active' && rb.nextDueDate <= new Date().toISOString().split('T')[0]).length}
-          billsCount={bills.length}
-          partiesCount={parties.length}
+          billsCount={visibleBills.length}
+          partiesCount={visibleParties.length}
           onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
         />
-
-      {/* Beginner's Guided Tour / Easy Mode Bar */}
-      <GuidedTourWidget
-        isEasyMode={isEasyMode}
-        onToggleEasyMode={handleToggleEasyMode}
-        onNewBill={() => setIsNewBillOpen(true)}
-        onNavigateTab={(tab) => setActiveTab(tab)}
-        bills={visibleBills}
-        parties={visibleParties}
-      />
 
       {/* Read-Only Safeguard Banner during Live Installation */}
       {isReadOnlyActive && (
@@ -1710,6 +1855,10 @@ export default function App() {
                 onOpenMigrateModal={() => setIsMigrateModalOpen(true)}
                 recurringBills={recurringBills}
                 pendingFollowupsCount={pendingFollowupsCount}
+                onOpenSmartImporter={handleOpenSmartImporter}
+                onOpenReportsCenter={() => setIsReportsCenterOpen(true)}
+                isNonGstUnlocked={isNonGstUnlocked}
+                onOpenNonGstVault={() => setIsNonGstVaultOpen(true)}
               />
             )}
 
@@ -1958,6 +2107,9 @@ export default function App() {
                 parties={parties}
                 bills={bills}
                 onAddCustomerPayment={handleAddCustomerPayment}
+                onAddManufacturerPayment={handleAddManufacturerPayment}
+                onAddExpense={handleAddExpense}
+                isNonGstUnlocked={isNonGstUnlocked}
               />
             )}
 
@@ -2228,8 +2380,8 @@ export default function App() {
       <GlobalCommandPalette
         isOpen={isCommandPaletteOpen}
         onClose={() => setIsCommandPaletteOpen(false)}
-        bills={bills}
-        parties={parties}
+        bills={visibleBills}
+        parties={visibleParties}
         activeTab={activeTab}
         onNavigateTab={(tab) => {
           setActiveTab(tab);
@@ -2250,10 +2402,8 @@ export default function App() {
         onOpenPaymentQR={() => setIsPaymentQROpen(true)}
         onOpenBagCalculator={() => setIsBagCalculatorOpen(true)}
         onOpenGSTChecker={() => setIsGSTCheckerOpen(true)}
-        onOpenAutoExtractor={() => {
-          setAutoExtractorDocType('sales_bill');
-          setIsAutoExtractorOpen(true);
-        }}
+        onOpenAutoExtractor={() => handleOpenSmartImporter(undefined, 'sales_bill')}
+        onOpenReportsCenter={() => setIsReportsCenterOpen(true)}
         onOpenDataRecovery={() => setIsDataRecoveryOpen(true)}
         onOpenBackupSettings={() => setIsBackupSettingsOpen(true)}
         onSelectBill={(b) => {
@@ -2404,6 +2554,35 @@ export default function App() {
         existingBills={bills}
         existingParties={parties}
         existingCatalog={catalogProducts}
+      />
+
+      {/* Unified Smart Invoice & Bulk Review Engine */}
+      <SmartInvoiceImporter
+        isOpen={isSmartImporterOpen}
+        onClose={() => {
+          setIsSmartImporterOpen(false);
+          setSmartImporterInitialFiles(undefined);
+        }}
+        onSaveBill={(savedBill) => {
+          handleSaveBill(savedBill);
+        }}
+        onAddParty={handleAddParty}
+        existingBills={bills}
+        existingParties={parties}
+        existingCatalog={catalogProducts}
+        initialDocTypeHint={autoExtractorDocType}
+        initialFiles={smartImporterInitialFiles}
+      />
+
+      {/* On-Demand Reports Center (8 Enterprise Reports — PDF & Excel) */}
+      <ReportsCenterModal
+        isOpen={isReportsCenterOpen}
+        onClose={() => setIsReportsCenterOpen(false)}
+        bills={visibleBills}
+        parties={visibleParties}
+        creditDebitNotes={creditDebitNotes}
+        expenses={expenses}
+        isNonGstUnlocked={isNonGstUnlocked}
       />
 
       {/* Zero-Loss JSON to SQLite Data Migration & Validation Modal */}

@@ -302,21 +302,39 @@ export function setActiveRoleId(roleId: string): void {
   window.dispatchEvent(new CustomEvent('rbac_role_changed', { detail: { roleId } }));
 }
 
+/** Map UI ActiveTab names to canonical RBAC permission keys */
+const MODULE_PERMISSION_ALIASES: Record<string, AppPermissionModule> = {
+  'client-ledgers': 'customer-ledger',
+  'manufacturer-ledgers': 'manufacturer-ledger',
+  followups: 'bills',
+  'invoice-designer': 'bills',
+  'sqlite-costing': 'bills',
+  converter: 'dashboard',
+  'offline-sync': 'dashboard',
+};
+
 /** Check if current role has permission for a specific module */
 export function checkModulePermission(
-  module: AppPermissionModule,
+  module: AppPermissionModule | string,
   requiredLevel: 'read' | 'write' | 'full' = 'read',
   roles: UserRole[] = getAllRoles()
 ): boolean {
+  const rawModule = String(module);
   // Excel and Screenshot OCR batch importer is universally accessible without role checks
-  if ((module as string) === 'importer' || (module as string) === 'bank-importer') {
+  if (rawModule === 'importer' || rawModule === 'bank-importer') {
     return true;
   }
   const activeId = getActiveRoleId();
   const currentRole = roles.find((r) => r.id === activeId) || roles[0];
   if (!currentRole) return true;
 
-  const perm = currentRole.permissions[module];
+  // Super Admin always has unrestricted access across all valid modules
+  if (currentRole.id === 'super_admin') {
+    return true;
+  }
+
+  const canonicalModule = (MODULE_PERMISSION_ALIASES[rawModule] || rawModule) as AppPermissionModule;
+  const perm = currentRole.permissions[canonicalModule];
   if (!perm) return false;
 
   if (requiredLevel === 'read') return perm.level !== 'none';

@@ -7,12 +7,18 @@
 export interface ErpBackupState {
   bills: any[];
   parties: any[];
-  inventoryItems: any[];
-  catalogProducts: any[];
+  inventoryItems?: any[];
+  inventory?: any[];
+  inventoryMovements?: any[];
+  catalogProducts?: any[];
   expenses: any[];
-  bankTransactions: any[];
-  deliveryChallans: any[];
-  creditDebitNotes: any[];
+  fixedDeposits?: any[];
+  bankTransactions?: any[];
+  deliveryChallans?: any[];
+  creditDebitNotes?: any[];
+  recurringBills?: any[];
+  billPrefix?: string;
+  nextBillSeq?: number;
   vaultPinHash?: string;
   nonGstBillsEncrypted?: string;
   lastSavedAt?: string;
@@ -37,8 +43,11 @@ export async function loadErpStateFromDisk(): Promise<Partial<ErpBackupState> | 
     const res = await fetch('/api/db');
     if (res.ok) {
       const json = await res.json();
-      if (json.success && json.data) {
+      if (json && json.success && json.data && typeof json.data === 'object') {
         return json.data;
+      }
+      if (json && typeof json === 'object' && Array.isArray(json.bills)) {
+        return json;
       }
     }
   } catch (err) {
@@ -48,9 +57,9 @@ export async function loadErpStateFromDisk(): Promise<Partial<ErpBackupState> | 
   // 3. Fallback: Browser LocalStorage
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
-      const savedBills = localStorage.getItem('jainam_bills');
-      const savedParties = localStorage.getItem('jainam_parties');
-      const savedInventory = localStorage.getItem('jainam_inventory');
+      const savedBills = localStorage.getItem('jainam_bills_data') || localStorage.getItem('jainam_bills');
+      const savedParties = localStorage.getItem('jainam_parties_data') || localStorage.getItem('jainam_parties');
+      const savedInventory = localStorage.getItem('jainam_inventory_data') || localStorage.getItem('jainam_inventory');
       const savedPinHash = localStorage.getItem('jainam_nongst_pin_hash') || localStorage.getItem('jainam_nongst_pin');
 
       if (savedBills || savedParties || savedInventory) {
@@ -58,6 +67,7 @@ export async function loadErpStateFromDisk(): Promise<Partial<ErpBackupState> | 
           bills: savedBills ? JSON.parse(savedBills) : [],
           parties: savedParties ? JSON.parse(savedParties) : [],
           inventoryItems: savedInventory ? JSON.parse(savedInventory) : [],
+          inventory: savedInventory ? JSON.parse(savedInventory) : [],
           vaultPinHash: savedPinHash || undefined,
         };
       }
@@ -69,7 +79,7 @@ export async function loadErpStateFromDisk(): Promise<Partial<ErpBackupState> | 
   return null;
 }
 
-// Save State to Local Disk (and Electron IPC + LocalStorage)
+// Save State to Local Disk (Electron IPC or /api/db JSON + SQLite bridge)
 export async function saveErpStateToDisk(state: ErpBackupState): Promise<{ success: boolean; message: string }> {
   const payload = {
     ...state,
@@ -112,17 +122,5 @@ export async function saveErpStateToDisk(state: ErpBackupState): Promise<{ succe
     }
   }
 
-  // 3. Sync to LocalStorage as additional safety net
-  if (typeof window !== 'undefined' && window.localStorage) {
-    try {
-      if (payload.bills) localStorage.setItem('jainam_bills', JSON.stringify(payload.bills));
-      if (payload.parties) localStorage.setItem('jainam_parties', JSON.stringify(payload.parties));
-      if (payload.inventoryItems) localStorage.setItem('jainam_inventory', JSON.stringify(payload.inventoryItems));
-      if (payload.vaultPinHash) localStorage.setItem('jainam_nongst_pin_hash', payload.vaultPinHash);
-    } catch (err) {
-      console.warn('LocalStorage save failed:', err);
-    }
-  }
-
-  return { success: true, message };
+  return { success: savedLocally, message };
 }

@@ -48,6 +48,7 @@ interface GlobalCommandPaletteProps {
   onOpenBagCalculator: () => void;
   onOpenGSTChecker: () => void;
   onOpenAutoExtractor: () => void;
+  onOpenReportsCenter?: () => void;
   onOpenDataRecovery: () => void;
   onOpenBackupSettings: () => void;
   onSelectBill?: (bill: Bill) => void;
@@ -81,6 +82,7 @@ export const GlobalCommandPalette: React.FC<GlobalCommandPaletteProps> = ({
   onOpenBagCalculator,
   onOpenGSTChecker,
   onOpenAutoExtractor,
+  onOpenReportsCenter,
   onOpenDataRecovery,
   onOpenBackupSettings,
   onSelectBill,
@@ -186,17 +188,35 @@ export const GlobalCommandPalette: React.FC<GlobalCommandPaletteProps> = ({
     {
       id: 'action-auto-extract',
       category: 'actions',
-      title: 'Auto-Extract Bill (AI OCR)',
-      subtitle: 'Extract items, rates and GST from scanned invoice PDF/image',
+      title: 'Smart Invoice Scan & Bulk Importer (AI OCR)',
+      subtitle: 'Upload 1 or 100+ PDF, Image, CSV, or Excel bills with automatic GST/Vault routing',
       badge: 'AI Engine',
       icon: Sparkles,
       iconColor: 'text-purple-500',
-      keywords: ['ocr', 'extract', 'ai', 'scan', 'pdf', 'image', 'import'],
+      keywords: ['ocr', 'extract', 'ai', 'scan', 'pdf', 'image', 'import', 'smart'],
       action: () => {
         onClose();
         onOpenAutoExtractor();
       },
     },
+    ...(onOpenReportsCenter
+      ? [
+          {
+            id: 'action-reports-center',
+            category: 'actions' as const,
+            title: 'Reports Center (PDF & Excel Exports)',
+            subtitle: 'Sales/Purchase Register, Party Statement, Cash Flow, P&L & CA GST Pack',
+            badge: 'Reports',
+            icon: FileText,
+            iconColor: 'text-emerald-600',
+            keywords: ['report', 'reports', 'pdf', 'excel', 'xlsx', 'ca', 'gstr', 'pnl', 'profit', 'statement'],
+            action: () => {
+              onClose();
+              onOpenReportsCenter();
+            },
+          },
+        ]
+      : []),
     {
       id: 'action-bulk-queue-wizard',
       category: 'actions',

@@ -329,7 +329,7 @@ export async function extractBillDataFromSource(options: {
           previewUrl: imageBase64 ? imageBase64 : undefined,
           sourceFileName: fileName,
           extractedAt: new Date().toISOString(),
-          extractionEngine: 'gemini-3.7-flash',
+          extractionEngine: data.source === 'local_rule_engine' ? 'local-ocr-rule' : 'gemini-4-hydrogen',
         };
       }
     }
@@ -364,39 +364,49 @@ export function enhanceWithMasterParties(
   const custNameLower = (extracted.customerName || '').toLowerCase().trim();
   const custGstin = (extracted.customerGstin || '').toLowerCase().trim();
 
-  const matchedCustomer = parties.find((p) => {
-    if (p.type !== 'customer') return false;
-    const pName = p.name.toLowerCase().trim();
-    const pGst = (p.gstin || '').toLowerCase().trim();
-    if (custGstin && pGst && custGstin === pGst) return true;
-    return pName.includes(custNameLower) || custNameLower.includes(pName);
-  });
+  if (custGstin || custNameLower.length >= 2) {
+    const matchedCustomer = parties.find((p) => {
+      if (p.type !== 'customer' && p.type !== 'both') return false;
+      const pName = p.name.toLowerCase().trim();
+      const pGst = (p.gstin || '').toLowerCase().trim();
+      if (custGstin && pGst && custGstin === pGst) return true;
+      if (custNameLower.length >= 2 && pName.length >= 2) {
+        return pName.includes(custNameLower) || custNameLower.includes(pName);
+      }
+      return false;
+    });
 
-  if (matchedCustomer) {
-    extracted.customerId = matchedCustomer.id;
-    extracted.customerName = matchedCustomer.name;
-    extracted.customerCity = matchedCustomer.city || extracted.customerCity;
-    extracted.customerGstin = matchedCustomer.gstin || extracted.customerGstin;
-    extracted.customerPhone = matchedCustomer.phone || extracted.customerPhone;
-    extracted.customerAddress = matchedCustomer.address || extracted.customerAddress;
+    if (matchedCustomer) {
+      extracted.customerId = matchedCustomer.id;
+      extracted.customerName = matchedCustomer.name;
+      extracted.customerCity = matchedCustomer.city || extracted.customerCity;
+      extracted.customerGstin = matchedCustomer.gstin || extracted.customerGstin;
+      extracted.customerPhone = matchedCustomer.phone || extracted.customerPhone;
+      extracted.customerAddress = matchedCustomer.address || extracted.customerAddress;
+    }
   }
 
   const mfgNameLower = (extracted.manufacturerName || '').toLowerCase().trim();
   const mfgGstin = (extracted.manufacturerGstin || '').toLowerCase().trim();
 
-  const matchedMfg = parties.find((p) => {
-    if (p.type !== 'manufacturer') return false;
-    const pName = p.name.toLowerCase().trim();
-    const pGst = (p.gstin || '').toLowerCase().trim();
-    if (mfgGstin && pGst && mfgGstin === pGst) return true;
-    return pName.includes(mfgNameLower) || mfgNameLower.includes(pName);
-  });
+  if (mfgGstin || mfgNameLower.length >= 2) {
+    const matchedMfg = parties.find((p) => {
+      if (p.type !== 'manufacturer' && p.type !== 'both') return false;
+      const pName = p.name.toLowerCase().trim();
+      const pGst = (p.gstin || '').toLowerCase().trim();
+      if (mfgGstin && pGst && mfgGstin === pGst) return true;
+      if (mfgNameLower.length >= 2 && pName.length >= 2) {
+        return pName.includes(mfgNameLower) || mfgNameLower.includes(pName);
+      }
+      return false;
+    });
 
-  if (matchedMfg) {
-    extracted.manufacturerId = matchedMfg.id;
-    extracted.manufacturerName = matchedMfg.name;
-    extracted.manufacturerCity = matchedMfg.city || extracted.manufacturerCity;
-    extracted.manufacturerGstin = matchedMfg.gstin || extracted.manufacturerGstin;
+    if (matchedMfg) {
+      extracted.manufacturerId = matchedMfg.id;
+      extracted.manufacturerName = matchedMfg.name;
+      extracted.manufacturerCity = matchedMfg.city || extracted.manufacturerCity;
+      extracted.manufacturerGstin = matchedMfg.gstin || extracted.manufacturerGstin;
+    }
   }
 }
 
@@ -410,14 +420,18 @@ export function enhanceWithCatalogSpecs(
   if (!catalog || catalog.length === 0 || !extracted.items) return;
 
   extracted.items.forEach((item) => {
-    const descLower = (item.description || '').toLowerCase();
-    const sizeLower = (item.bagSize || '').toLowerCase();
+    const descLower = (item.description || '').toLowerCase().trim();
+    const sizeLower = (item.bagSize || '').toLowerCase().trim();
+    if (!sizeLower && descLower.length < 2) return;
 
     const matchedProd = catalog.find((c) => {
-      const cName = c.productName.toLowerCase();
-      const cSize = (c.bagSize || '').toLowerCase();
+      const cName = (c.productName || '').toLowerCase().trim();
+      const cSize = (c.bagSize || '').toLowerCase().trim();
       if (cSize && sizeLower && cSize === sizeLower) return true;
-      return descLower.includes(cName) || cName.includes(descLower);
+      if (descLower.length >= 2 && cName.length >= 2) {
+        return descLower.includes(cName) || cName.includes(descLower);
+      }
+      return false;
     });
 
     if (matchedProd) {

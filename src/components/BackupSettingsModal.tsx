@@ -34,16 +34,11 @@ import {
   Printer,
   Bell,
   AlertTriangle,
-  StickyNote,
   Wrench,
   Search,
   ShieldAlert,
 } from 'lucide-react';
 import { usePrintSettings } from '../hooks/usePrintSettings';
-import {
-  clearExpiredStickyNotes,
-  getExpiredStickyNotesCount,
-} from './QuickStickyNotes';
 import {
   getAutomatedOverdueRemindersEnabled,
   setAutomatedOverdueRemindersEnabled,
@@ -127,10 +122,6 @@ export const BackupSettingsModal: React.FC<Props> = ({
   // Snapshot History (Last 5 Automated Snapshots)
   const [snapshots, setSnapshots] = useState<DataSnapshot[]>([]);
   const [inspectingSnapshot, setInspectingSnapshot] = useState<DataSnapshot | null>(null);
-
-  // Sticky Notes Storage Maintenance State
-  const [stickyNotesStats, setStickyNotesStats] = useState(() => getExpiredStickyNotesCount(30));
-  const [stickyNotesCleanupMsg, setStickyNotesCleanupMsg] = useState<string | null>(null);
 
   // Diagnostic Tool State: Check for Errors & Fix References
   const [diagnosticResult, setDiagnosticResult] = useState<{
@@ -295,20 +286,6 @@ export const BackupSettingsModal: React.FC<Props> = ({
       `⚡ Reference Fix Completed! Auto-resolved ${fixedBillsCount} bill reference(s) and restored ${createdPartiesCount} party record(s) in database.`
     );
     setTimeout(() => setFixSuccessMsg(null), 6000);
-  };
-
-  const handleExecuteClearExpiredStickyNotes = () => {
-    const result = clearExpiredStickyNotes(30);
-    const updatedStats = getExpiredStickyNotesCount(30);
-    setStickyNotesStats(updatedStats);
-    if (result.removedCount > 0) {
-      setStickyNotesCleanupMsg(
-        `✨ Cleaned ${result.removedCount} expired sticky note(s) older than 30 days! ${result.remainingCount} active note(s) remain.`
-      );
-    } else {
-      setStickyNotesCleanupMsg(`👍 No expired sticky notes (>30 days) found in storage.`);
-    }
-    setTimeout(() => setStickyNotesCleanupMsg(null), 4000);
   };
 
   // Load / Initialize snapshots
@@ -1319,47 +1296,6 @@ export const BackupSettingsModal: React.FC<Props> = ({
                     </div>
                   );
                 })
-              )}
-            </div>
-          </div>
-
-          {/* SECTION: Sticky Notes Maintenance & Automatic Cleanup */}
-          <div className="bg-amber-50/70 border border-amber-200/90 p-4 rounded-xl space-y-3">
-            <div className="flex items-center justify-between flex-wrap gap-2">
-              <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
-                <StickyNote className="w-4 h-4 text-amber-600" />
-                Dashboard Sticky Notes Maintenance (30-Day Expiry)
-              </h3>
-              <span className="text-[11px] font-extrabold px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300 flex items-center gap-1.5">
-                <span>Total Saved:</span>
-                <span className="font-black text-amber-950">{stickyNotesStats.totalCount}</span>
-                {stickyNotesStats.expiredCount > 0 && (
-                  <span className="bg-rose-500 text-white text-[10px] px-1.5 py-0.2 rounded-full font-bold ml-1">
-                    {stickyNotesStats.expiredCount} Expired
-                  </span>
-                )}
-              </span>
-            </div>
-
-            <p className="text-slate-600 text-xs leading-relaxed">
-              Automatically removes sticky notes and reminders from browser storage (<code className="bg-amber-100 text-amber-900 px-1 py-0.5 rounded font-mono font-bold text-[10px]">jainam_erp_quick_sticky_notes_v1</code>) that are older than 30 days to keep your dashboard clean and clutter-free. Pinned notes are always protected from auto-deletion.
-            </p>
-
-            <div className="flex flex-wrap items-center gap-3 pt-1">
-              <button
-                type="button"
-                onClick={handleExecuteClearExpiredStickyNotes}
-                className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-extrabold rounded-xl transition-all shadow-xs cursor-pointer inline-flex items-center gap-2 text-xs"
-              >
-                <Trash2 className="w-4 h-4" />
-                <span>Clear Expired Sticky Notes (&gt;30 Days)</span>
-              </button>
-
-              {stickyNotesCleanupMsg && (
-                <span className="text-emerald-700 font-bold text-xs flex items-center gap-1 bg-emerald-50 px-3 py-1.5 rounded-lg border border-emerald-200 animate-fade-in">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>{stickyNotesCleanupMsg}</span>
-                </span>
               )}
             </div>
           </div>

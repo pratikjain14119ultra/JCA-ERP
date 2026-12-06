@@ -45,7 +45,6 @@ import { runStorageDiagnostics, repairStorageData, DiagnosticResult, KeyStat, fo
 import { AdminActivityLog } from './AdminActivityLog';
 import { AdminAccountSecurity } from './AdminAccountSecurity';
 import { AdminPermissionMatrix } from './AdminPermissionMatrix';
-import { AdminAiAgentDashboard } from './AdminAiAgentDashboard';
 import { triggerDesktopBuildKitDownload } from '../utils/DesktopInstallManager';
 import { AdminLockModal, getStoredAdminPin, isAdminLockSessionActive, clearAdminLockSession } from './AdminLockModal';
 import {
@@ -78,7 +77,7 @@ export const AdminControlHub: React.FC<AdminControlHubProps> = ({
   onRestoreStateData,
 }) => {
   const [activeTab, setActiveTab] = useState<
-    'governance' | 'ai_workers' | 'rbac' | 'account_security' | 'sessions' | 'backups' | 'data_health' | 'audit_logs'
+    'governance' | 'rbac' | 'account_security' | 'sessions' | 'backups' | 'data_health' | 'audit_logs'
   >('governance');
 
   const [masterPassword, setMasterPassword] = useState('');
@@ -515,19 +514,6 @@ export const AdminControlHub: React.FC<AdminControlHubProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => setActiveTab('ai_workers')}
-                    className={`pb-2.5 px-3 pt-1.5 rounded-t-xl transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
-                      activeTab === 'ai_workers'
-                        ? 'bg-white text-indigo-600 font-extrabold border-t-2 border-indigo-600 shadow-2xs'
-                        : 'hover:text-slate-900 hover:bg-slate-200'
-                    }`}
-                  >
-                    <Bot className="w-3.5 h-3.5 text-amber-500" />
-                    <span>AI Agent Dashboard</span>
-                  </button>
-
-                  <button
-                    type="button"
                     onClick={() => setActiveTab('rbac')}
                     className={`pb-2.5 px-3 pt-1.5 rounded-t-xl transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
                       activeTab === 'rbac'
@@ -776,16 +762,6 @@ export const AdminControlHub: React.FC<AdminControlHubProps> = ({
                       </div>
                     </div>
                   </div>
-                )}
-
-                {/* TAB 2: AI EMPLOYEES & AUTONOMOUS AGENT DASHBOARD */}
-                {activeTab === 'ai_workers' && (
-                  <AdminAiAgentDashboard
-                    onRequireAdminLock={(actionTitle, onAuth) => {
-                      requireAdminLock(actionTitle, 'Confirm administrative action with Master PIN.', 'warning', onAuth);
-                    }}
-                    showNotice={showNotice}
-                  />
                 )}
 
                 {/* TAB 3: ROLES & PERMISSIONS MATRIX (RBAC / jainam_rbac_config) */}

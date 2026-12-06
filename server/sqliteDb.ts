@@ -283,6 +283,7 @@ class SqliteDbService {
       this.runExec("DELETE FROM bills;");
 
       for (const bill of bills) {
+        if (!bill || bill.isEncryptedVault || !bill.billNumber) continue;
         const billId = bill.id || `bill_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
         
         const insertBillSql = `

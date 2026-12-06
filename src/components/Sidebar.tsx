@@ -68,6 +68,8 @@ interface SidebarProps {
   onOpenRecentActions: () => void;
   onOpenMasterCatalog: () => void;
   onOpenOnboarding: () => void;
+  onOpenSmartImporter?: () => void;
+  onOpenReportsCenter?: () => void;
   isNonGstUnlocked: boolean;
   billsCount?: number;
   criticalPendingBillsCount?: number;
@@ -129,6 +131,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenRecentActions,
   onOpenMasterCatalog,
   onOpenOnboarding,
+  onOpenSmartImporter,
+  onOpenReportsCenter,
   isNonGstUnlocked,
   billsCount = 0,
   criticalPendingBillsCount = 0,
@@ -277,6 +281,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
           tab: 'expenses-ca',
           icon: FileSpreadsheet,
         },
+        ...(onOpenSmartImporter
+          ? [
+              {
+                id: 'smart-invoice-importer',
+                label: 'Smart Invoice Scan & Bulk',
+                icon: CloudUpload,
+                action: onOpenSmartImporter,
+              },
+            ]
+          : []),
+        ...(onOpenReportsCenter
+          ? [
+              {
+                id: 'reports-center',
+                label: 'Reports Center (PDF/XLS)',
+                icon: PieChart,
+                action: onOpenReportsCenter,
+              },
+            ]
+          : []),
       ],
     },
     {

@@ -35,7 +35,13 @@ async function startServer() {
     res.status(200).json({ status: "ok", port: PORT, timestamp: new Date().toISOString() });
   });
   app.get("/api/health", (_req, res) => {
-    res.status(200).json({ status: "ok", port: PORT, timestamp: new Date().toISOString() });
+    res.status(200).json({
+      status: "ok",
+      appName: "Jainam ERP by JCA Services",
+      version: "2.5.0",
+      port: PORT,
+      timestamp: new Date().toISOString(),
+    });
   });
 
   let viteMiddleware: any = null;
@@ -151,15 +157,6 @@ async function startServer() {
     });
   };
 
-  // Health check
-  app.get("/api/health", (req, res) => {
-    res.json({
-      status: "ok",
-      appName: "Jainam ERP by JCA Services",
-      version: "2.5.1",
-      timestamp: new Date().toISOString(),
-    });
-  });
 
   /* ==========================================================================
      WHATSAPP META CLOUD API WEBHOOK ROUTER (4 AI EMPLOYEES)
@@ -444,7 +441,7 @@ Rules:
       });
 
       const response = await ai.models.generateContent({
-        model: "gemini-3.7-flash",
+        model: "gemini-4-hydrogen",
         contents: { parts },
         config: {
           systemInstruction: `You are a high-precision invoice extraction engine for Indian manufacturing & packaging ERP systems. Extract structured JSON strictly matching the schema.`,
@@ -458,6 +455,9 @@ Rules:
               date: { type: Type.STRING, description: "Bill date YYYY-MM-DD" },
               dueDate: { type: Type.STRING, description: "Payment due date YYYY-MM-DD" },
               taxType: { type: Type.STRING, description: "'gst' or 'non_gst'" },
+              cgstAmount: { type: Type.NUMBER, description: "CGST tax amount in INR" },
+              sgstAmount: { type: Type.NUMBER, description: "SGST tax amount in INR" },
+              igstAmount: { type: Type.NUMBER, description: "IGST tax amount in INR" },
 
               customerName: { type: Type.STRING },
               customerGstin: { type: Type.STRING },
@@ -528,11 +528,10 @@ Rules:
       return res.json({
         success: true,
         bill: parsedData,
-        source: "gemini-3.7-flash",
+        source: "gemini-4-hydrogen",
       });
     } catch (error: any) {
       console.error("Error in AI Bill Extractor API:", error);
-      // Attempt local fallback extraction
       try {
         const { extractInvoiceFromText } = await import("./src/utils/billExtractorEngine.js");
         const fallback = extractInvoiceFromText(
@@ -544,6 +543,105 @@ Rules:
       } catch (fallbackError: any) {
         return res.status(500).json({ success: false, error: error.message });
       }
+    }
+  });
+
+  // Multimodal Bank Statement Extractor API (PDF / Image / Raw Text)
+  app.post("/api/extract-bank-statement", async (req, res) => {
+    try {
+      const { fileBase64, mimeType, textContent, fileName } = req.body;
+      const ai = getAiClient();
+
+      if (!ai) {
+        return res.json({
+          success: false,
+          fallbackRequired: true,
+          error: "Gemini API key not configured; using local statement parser.",
+        });
+      }
+
+      const parts: any[] = [];
+      if (fileBase64) {
+        let cleanBase64 = fileBase64;
+        let cleanMime = mimeType || "application/pdf";
+        if (fileBase64.includes(";base64,")) {
+          const split = fileBase64.split(";base64,");
+          cleanMime = split[0].replace("data:", "");
+          cleanBase64 = split[1];
+        }
+        parts.push({
+          inlineData: {
+            mimeType: cleanMime,
+            data: cleanBase64,
+          },
+        });
+      }
+
+      if (textContent) {
+        parts.push({
+          text: `BANK STATEMENT TEXT:\n${textContent.slice(0, 60000)}`,
+        });
+      }
+
+      parts.push({
+        text: `Extract every bank transaction row from this Indian bank statement (${fileName || "statement"}).
+Return strict JSON with an array "transactions".
+Rules:
+1. Normalize every date to YYYY-MM-DD.
+2. Preserve full narration/description including UPI handles, NEFT/RTGS/IMPS party names, and invoice references.
+3. Extract UTR / Ref No / Cheque No into referenceNo.
+4. Put debit/withdrawal amounts as positive numbers in withdrawal (0 if credit).
+5. Put credit/deposit amounts as positive numbers in deposit (0 if debit).
+6. Do not include opening/closing balance summary lines as transactions.`,
+      });
+
+      const response = await ai.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: { parts },
+        config: {
+          systemInstruction: "You are a precision Indian bank statement parser for enterprise ERP reconciliation. Return strict JSON.",
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              bankName: { type: Type.STRING },
+              accountNumber: { type: Type.STRING },
+              transactions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    date: { type: Type.STRING, description: "YYYY-MM-DD" },
+                    description: { type: Type.STRING, description: "Full narration" },
+                    referenceNo: { type: Type.STRING, description: "UTR / Ref / Chq No" },
+                    withdrawal: { type: Type.NUMBER, description: "Debit amount (>0 if debit, else 0)" },
+                    deposit: { type: Type.NUMBER, description: "Credit amount (>0 if credit, else 0)" },
+                    balance: { type: Type.NUMBER, description: "Running balance if shown" },
+                  },
+                  required: ["date", "description"],
+                },
+              },
+            },
+            required: ["transactions"],
+          },
+        },
+      });
+
+      const parsed = JSON.parse(response.text || '{"transactions":[]}');
+      return res.json({
+        success: true,
+        source: "gemini-4-hydrogen",
+        bankName: parsed.bankName || "",
+        accountNumber: parsed.accountNumber || "",
+        transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
+      });
+    } catch (error: any) {
+      console.error("Error in Bank Statement Extractor API:", error);
+      return res.status(500).json({
+        success: false,
+        fallbackRequired: true,
+        error: error.message || "Bank statement OCR failed",
+      });
     }
   });
 
@@ -634,11 +732,10 @@ If the user asks for feedback, software upgrade ideas, or requested changes, org
         : message;
 
       const response = await ai.models.generateContent({
-        model: "gemini-3.8-flash",
+        model: "gemini-4-hydrogen",
         contents: promptText,
         config: {
           systemInstruction,
-          temperature: 0.7,
         },
       });
 
@@ -721,17 +818,16 @@ FORMATTING GUIDELINES:
   These action tags will be rendered as 1-click interactive jump buttons for the user!`;
 
       const response = await ai.models.generateContent({
-        model: "gemini-3.8-flash",
+        model: "gemini-4-hydrogen",
         contents: question,
         config: {
           systemInstruction,
-          temperature: 0.5,
         },
       });
 
       return res.json({
         success: true,
-        source: "gemini-3.8-flash",
+        source: "gemini-4-hydrogen",
         reply: response.text,
       });
     } catch (error: any) {

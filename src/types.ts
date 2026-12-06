@@ -170,7 +170,7 @@ export interface Party {
   id: string;
   name: string;
   shortName?: string; // Short name/code for manufacturer/customer ledger e.g. "BLJ", "JP"
-  type: 'customer' | 'manufacturer';
+  type: 'customer' | 'manufacturer' | 'both';
   phone: string;
   email?: string;
   whatsappNumbers?: string; // e.g. "+91 98250 12345, +91 98980 11111" (Multiple allowed)
@@ -505,7 +505,7 @@ export interface ExtractedBillData {
   previewUrl?: string;
   fileType?: string;
   extractedAt: string;
-  extractionEngine?: 'gemini-3.7-flash' | 'local-ocr-rule';
+  extractionEngine?: 'gemini-4-hydrogen' | 'gemini-3.7-flash' | 'local-ocr-rule';
   validationWarnings?: string[];
   rawExtractedText?: string;
 }

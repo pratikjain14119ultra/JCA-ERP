@@ -310,7 +310,14 @@ export async function processAiEmployeeAction(
   // Initialize Gemini AI client if key provided
   let aiClient: GoogleGenAI | null = null;
   if (apiKey) {
-    aiClient = new GoogleGenAI({ apiKey });
+    aiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
   }
 
   switch (employee) {
@@ -332,7 +339,7 @@ Status: Marked as Pending CorelDRAW Vectorization for precision printing.`;
       if (aiClient) {
         try {
           const res = await aiClient.models.generateContent({
-            model: 'gemini-3.6-flash',
+            model: 'gemini-4-hydrogen',
             contents: prompt,
           });
           if (res.text) reply = res.text;
@@ -361,7 +368,7 @@ I have logged your request under Master Job Card #${newJobId}. Our Admin will co
       if (aiClient) {
         try {
           const res = await aiClient.models.generateContent({
-            model: 'gemini-3.6-flash',
+            model: 'gemini-4-hydrogen',
             contents: `You are RIYA, Sales & Order Intake Assistant at Jainam ERP (Jainam Corp & Allied Services). Customer message: "${messageText}". Reply politely and summarize Master Job Card #${newJobId} creation.`,
           });
           if (res.text) reply = res.text;
@@ -387,7 +394,7 @@ Auto-tracking reminder set: 48-hour automated WhatsApp dispatch follow-up initia
       if (aiClient) {
         try {
           const res = await aiClient.models.generateContent({
-            model: 'gemini-3.6-flash',
+            model: 'gemini-4-hydrogen',
             contents: `You are KABIR, Vendor & Factory Coordinator at Jainam ERP (Jainam Corp & Allied Services). Message: "${messageText}". Respond professionally regarding vendor PO and 48hr dispatch tracking.`,
           });
           if (res.text) reply = res.text;
@@ -413,7 +420,7 @@ Please find attached payment QR and invoice summary. Kindly acknowledge payment 
       if (aiClient) {
         try {
           const res = await aiClient.models.generateContent({
-            model: 'gemini-3.6-flash',
+            model: 'gemini-4-hydrogen',
             contents: `You are NEHA, Accounts & Recovery Agent at Jainam ERP (Jainam Corp & Allied Services). Message: "${messageText}". Respond politely with payment collection reminder details.`,
           });
           if (res.text) reply = res.text;

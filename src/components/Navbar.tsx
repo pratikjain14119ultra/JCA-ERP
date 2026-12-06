@@ -315,6 +315,7 @@ interface Props {
   onNewBill: () => void;
   onNewPurchase?: () => void;
   onOpenAutoExtractor?: () => void;
+  onOpenReportsCenter?: () => void;
   onToggleMobileSidebar?: () => void;
   onResetData: () => void;
   pendingFollowupsCount?: number;
@@ -359,6 +360,7 @@ export const Navbar: React.FC<Props> = ({
   onNewBill,
   onNewPurchase,
   onOpenAutoExtractor,
+  onOpenReportsCenter,
   onToggleMobileSidebar,
   onResetData,
   pendingFollowupsCount = 0,
@@ -525,9 +527,9 @@ export const Navbar: React.FC<Props> = ({
     if (typeof window === 'undefined') return [];
     try {
       const saved = localStorage.getItem('jainam_recent_searches');
-      return saved ? JSON.parse(saved) : ['INV-1001', 'Shree Ram Plastics', 'HDPE Packaging', 'Pooja Traders'];
+      return saved ? JSON.parse(saved) : [];
     } catch {
-      return ['INV-1001', 'Shree Ram Plastics', 'HDPE Packaging', 'Pooja Traders'];
+      return [];
     }
   });
 
@@ -1684,6 +1686,23 @@ export const Navbar: React.FC<Props> = ({
                   <div className="px-2 py-1 text-[10px] font-bold text-stone-500 uppercase tracking-wider border-b border-[#EAE2D5] mb-1">
                     Quick Utilities & Backups
                   </div>
+
+                  {onOpenReportsCenter && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsHeaderToolsOpen(false);
+                        onOpenReportsCenter();
+                      }}
+                      className="w-full flex items-center gap-2.5 p-2 rounded-lg text-left hover:bg-amber-50 text-stone-700 transition-colors cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-4 h-4 text-[#C87D4B] shrink-0" />
+                      <div>
+                        <div className="font-bold text-stone-800">Reports Center</div>
+                        <div className="text-[10px] text-stone-500">PDF & Excel registers, P&L, CA GST</div>
+                      </div>
+                    </button>
+                  )}
 
                   {onOpenBulkWhatsApp && (
                     <button
