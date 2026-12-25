@@ -37,7 +37,25 @@ jobs:
       - name: Build Frontend & Backend Bundle
         run: npm run build
 
-      - name: Build Windows Installer & Publish Release
+      - name: Build Windows Installer
+        run: npx electron-builder --win nsis portable --publish never
+
+      - name: Get App Version
+        id: version
+        shell: bash
+        run: echo "VERSION=$(node -p "require('./package.json').version")" >> $GITHUB_OUTPUT
+
+      - name: Publish Release Assets to GitHub
+        uses: softprops/action-gh-release@v2
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npx electron-builder --win nsis portable --publish always
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: v${{ steps.version.outputs.VERSION }}
+          name: Jainam ERP v${{ steps.version.outputs.VERSION }}
+          draft: false
+          prerelease: false
+          make_latest: true
+          files: |
+            dist-electron/*.exe
+            dist-electron/latest.yml
+            dist-electron/*.blockmap

@@ -14,7 +14,7 @@ export interface VersionInfo {
   forceUpdate?: boolean;
 }
 
-export const CURRENT_APP_VERSION = '2.5.2';
+export const CURRENT_APP_VERSION = '2.5.3';
 export const DEFAULT_MANIFEST_URL = 'https://updates.jainamerp.com/releases/version.json';
 
 /** Compare two semver strings (e.g., "2.5.1" vs "2.5.0"). Returns 1 if v1 > v2, -1 if v1 < v2, 0 if equal */
