@@ -7,6 +7,7 @@ import { generateCustomerLedgerPdf } from '../utils/pdfGenerator';
 import { notifyInvoicePrint } from './ChangesSavedToast';
 import { LedgerDateRangePicker } from './LedgerDateRangePicker';
 import { getGlobalBankDetails } from '../hooks/usePrintSettings';
+import { OpeningBalanceImportModal } from './OpeningBalanceImportModal';
 import {
   Users,
   Search,
@@ -106,6 +107,9 @@ export const CustomerLedger: React.FC<Props> = ({
   const [newCustGstin, setNewCustGstin] = useState('');
   const [newCustTaxType, setNewCustTaxType] = useState<'gst' | 'non_gst'>('gst');
   const [newCustCreditLimit, setNewCustCreditLimit] = useState('');
+  const [newCustOpeningBal, setNewCustOpeningBal] = useState('');
+  const [newCustOpeningType, setNewCustOpeningType] = useState<'debit' | 'credit'>('debit');
+  const [showOpeningImportModal, setShowOpeningImportModal] = useState(false);
 
   const handleOpenEditCustomerModal = (cust: Party) => {
     setEditingParty(cust);
@@ -118,6 +122,8 @@ export const CustomerLedger: React.FC<Props> = ({
     setNewCustGstin(cust.gstin || '');
     setNewCustTaxType(cust.taxPreference || 'gst');
     setNewCustCreditLimit(cust.creditLimit !== undefined ? cust.creditLimit.toString() : '');
+    setNewCustOpeningBal(cust.openingBalance !== undefined ? cust.openingBalance.toString() : '');
+    setNewCustOpeningType(cust.openingBalanceType || 'debit');
     setShowAddModal(true);
   };
 
@@ -132,6 +138,8 @@ export const CustomerLedger: React.FC<Props> = ({
     setNewCustGstin('');
     setNewCustTaxType('gst');
     setNewCustCreditLimit('');
+    setNewCustOpeningBal('');
+    setNewCustOpeningType('debit');
     setShowAddModal(true);
   };
 
@@ -393,17 +401,18 @@ export const CustomerLedger: React.FC<Props> = ({
       b.customerName.toLowerCase() === selectedCustomer?.name.toLowerCase()
   );
 
-  const unpaidCustomerBills = custBills.filter((b) => b.customerBalanceDue > 0);
-  const allUnpaidBills = bills.filter((b) => b.customerBalanceDue > 0);
+  const unpaidCustomerBills = custBills.filter((b) => !b.isHistorical && b.customerBalanceDue > 0);
+  const allUnpaidBills = bills.filter((b) => !b.isHistorical && b.customerBalanceDue > 0);
 
   const openingBal = selectedCustomer?.openingBalance || 0;
   const openingBalType = selectedCustomer?.openingBalanceType || 'debit';
 
-  // Metrics
-  const totalBilled = custBills.reduce((sum, b) => sum + b.totalSaleAmount, 0);
-  const totalReceived = custBills.reduce((sum, b) => sum + b.customerPaidAmount, 0);
+  // Critical Accounting Rule: exclude historical backfill bills from live Receivables/Balance
+  const liveCustBills = custBills.filter((b) => !b.isHistorical);
+  const totalBilled = liveCustBills.reduce((sum, b) => sum + b.totalSaleAmount, 0);
+  const totalReceived = liveCustBills.reduce((sum, b) => sum + b.customerPaidAmount, 0);
   const totalBalanceDue = (openingBalType === 'debit' ? openingBal : -openingBal) + totalBilled - totalReceived;
-  const overdueCount = custBills.filter((b) => b.customerPaymentStatus === 'overdue').length;
+  const overdueCount = liveCustBills.filter((b) => b.customerPaymentStatus === 'overdue').length;
 
   // Build Chronological Ledger Entries
   interface LedgerEntry {
@@ -437,6 +446,23 @@ export const CustomerLedger: React.FC<Props> = ({
   }
 
   custBills.forEach((b) => {
+    if (b.isHistorical) {
+      // Historical backfill bills stay visible & searchable without affecting live running balance
+      entries.push({
+        date: b.date,
+        type: 'invoice',
+        refNo: b.billNumber,
+        debit: 0,
+        credit: 0,
+        runningBalance: 0,
+        billId: b.id,
+        details: `[Historical Backfill] Sales Bill #${b.billNumber} (${formatCurrency(b.totalSaleAmount)} · excluded from live balance)`,
+        paymentMode: '-',
+        paymentRefNo: 'HIST',
+      });
+      return;
+    }
+
     // Add Invoice Debit
     entries.push({
       date: b.date,
@@ -715,8 +741,8 @@ export const CustomerLedger: React.FC<Props> = ({
       gstin: newCustGstin.trim().toUpperCase(),
       taxPreference: newCustTaxType,
       preferredPaymentMode: editingParty?.preferredPaymentMode || 'bank_transfer',
-      openingBalance: editingParty?.openingBalance || 0,
-      openingBalanceType: editingParty?.openingBalanceType || 'debit',
+      openingBalance: Math.max(0, parseFloat(newCustOpeningBal) || 0),
+      openingBalanceType: newCustOpeningType,
       creditLimit: creditLimitVal,
     };
 
@@ -733,6 +759,8 @@ export const CustomerLedger: React.FC<Props> = ({
     setNewCustWhatsapp('');
     setNewCustGstin('');
     setNewCustCreditLimit('');
+    setNewCustOpeningBal('');
+    setNewCustOpeningType('debit');
   };
 
   return (
@@ -806,6 +834,16 @@ export const CustomerLedger: React.FC<Props> = ({
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Add Customer</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowOpeningImportModal(true)}
+                className="inline-flex items-center gap-1 px-3 py-1 text-xs font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-200 rounded-lg transition-colors cursor-pointer"
+                title="Import Opening Balances (CSV/Excel)"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-[#C87D4B]" />
+                <span>Import Opening Balances</span>
               </button>
             </div>
           </div>
@@ -1301,7 +1339,7 @@ export const CustomerLedger: React.FC<Props> = ({
               {filteredCustomers.map((cust) => {
                 const isSelected = cust.id === selectedCustId;
                 const partyBills = bills.filter(
-                  (b) => b.customerId === cust.id || b.customerName.toLowerCase() === cust.name.toLowerCase()
+                  (b) => !b.isHistorical && (b.customerId === cust.id || b.customerName.toLowerCase() === cust.name.toLowerCase())
                 );
                 const partyBilled = partyBills.reduce((s, b) => s + b.totalSaleAmount, 0);
                 const partyPaid = partyBills.reduce((s, b) => s + b.customerPaidAmount, 0);
@@ -1966,8 +2004,34 @@ export const CustomerLedger: React.FC<Props> = ({
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-extrabold text-indigo-900 text-xs"
                 />
                 <p className="text-[10px] text-slate-400 mt-0.5 font-medium">
-                  System will flag warnings when new bills exceed customer's total limit.
+                  System will flag warnings when new bills exceed customer&apos;s total limit.
                 </p>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div className="col-span-2">
+                  <label className="block font-bold text-slate-700 mb-1">Opening Balance (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="e.g. 25000 (from Tally / Vyapar)"
+                    value={newCustOpeningBal}
+                    onChange={(e) => setNewCustOpeningBal(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Dr / Cr</label>
+                  <select
+                    value={newCustOpeningType}
+                    onChange={(e) => setNewCustOpeningType(e.target.value as 'debit' | 'credit')}
+                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 text-xs cursor-pointer"
+                  >
+                    <option value="debit">Dr (Receivable)</option>
+                    <option value="credit">Cr (Advance)</option>
+                  </select>
+                </div>
               </div>
 
               <div>
@@ -2623,6 +2687,16 @@ export const CustomerLedger: React.FC<Props> = ({
           customerName={selectedCustomer?.name}
         />
       )}
+
+      <OpeningBalanceImportModal
+        isOpen={showOpeningImportModal}
+        onClose={() => setShowOpeningImportModal(false)}
+        existingParties={parties}
+        defaultType="customer"
+        onImportParties={(list) => {
+          list.forEach((p) => onAddParty?.(p));
+        }}
+      />
 
     </div>
   );

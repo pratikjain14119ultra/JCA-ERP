@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { Bill, Party, LineItem, UnitType, TaxType, OrderStatus, CatalogProduct, DocumentAttachment } from '../types';
 import { formatCurrency, formatDate, calculateNextBillNumbers } from '../utils/formatters';
+import { getStoredGoLiveDate, isDateBeforeGoLive, formatIsoToDDMMYYYY } from '../utils/goLiveUtils';
 import { validateBillLineItems, checkDuplicateBillRef } from '../utils/formSanitizer';
 import { recordAuditLog } from '../utils/auditLogger';
 import { validateGSTIN, openGSTPortalVerification, getWhatsAppDirectLink } from '../utils/gstValidator';
@@ -884,6 +885,7 @@ interface Props {
   onAddParty?: (party: Party) => void;
   onSaveBill: (bill: Bill) => void;
   onClose: () => void;
+  goLiveDate?: string;
 }
 
 export const BillForm: React.FC<Props> = ({
@@ -898,7 +900,9 @@ export const BillForm: React.FC<Props> = ({
   onAddParty,
   onSaveBill,
   onClose,
+  goLiveDate,
 }) => {
+  const effectiveGoLiveDate = goLiveDate || getStoredGoLiveDate();
   const initialRefBill = initialBillToEdit || initialBillToDuplicate;
   const isEditing = !!initialBillToEdit;
 
@@ -925,6 +929,10 @@ export const BillForm: React.FC<Props> = ({
       (initialRefBill?.customerTaxType === 'non_gst' ? autoNumbers.nonGstBillNo : autoNumbers.gstBillNo)
   );
   const [date, setDate] = useState(initialRefBill?.date || new Date().toISOString().split('T')[0]);
+  const [isHistorical, setIsHistorical] = useState<boolean>(() => {
+    if (initialRefBill?.isHistorical !== undefined) return Boolean(initialRefBill.isHistorical);
+    return isDateBeforeGoLive(initialRefBill?.date || new Date().toISOString().split('T')[0], effectiveGoLiveDate);
+  });
   const [dueDate, setDueDate] = useState(
     initialRefBill?.dueDate || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
   );
@@ -1796,10 +1804,15 @@ export const BillForm: React.FC<Props> = ({
       netProfit,
       profitMarginPercent,
       orderStatus,
+      isHistorical,
       customerPaidAmount: updatedCustPaid,
-      customerBalanceDue: finalCustBalDue,
+      customerBalanceDue: isHistorical ? 0 : finalCustBalDue,
       customerPaymentStatus:
-        finalCustBalDue === 0 ? 'fully_paid' : updatedCustPaid > 0 ? 'partially_paid' : 'unpaid',
+        isHistorical || finalCustBalDue === 0
+          ? 'fully_paid'
+          : updatedCustPaid > 0
+          ? 'partially_paid'
+          : 'unpaid',
       customerPayments:
         existingCustPayments.length > 0
           ? existingCustPayments
@@ -1815,9 +1828,13 @@ export const BillForm: React.FC<Props> = ({
             ]
           : [],
       manufacturerPaidAmount: updatedMfgPaid,
-      manufacturerBalanceDue: finalMfgBalDue,
+      manufacturerBalanceDue: isHistorical ? 0 : finalMfgBalDue,
       manufacturerPaymentStatus:
-        finalMfgBalDue === 0 ? 'fully_paid' : updatedMfgPaid > 0 ? 'partially_paid' : 'unpaid',
+        isHistorical || finalMfgBalDue === 0
+          ? 'fully_paid'
+          : updatedMfgPaid > 0
+          ? 'partially_paid'
+          : 'unpaid',
       manufacturerPayments:
         existingMfgPayments.length > 0
           ? existingMfgPayments
@@ -2153,7 +2170,11 @@ export const BillForm: React.FC<Props> = ({
               <input
                 type="date"
                 value={date}
-                onChange={(e) => setDate(e.target.value)}
+                onChange={(e) => {
+                  const nextDate = e.target.value;
+                  setDate(nextDate);
+                  setIsHistorical(isDateBeforeGoLive(nextDate, effectiveGoLiveDate));
+                }}
                 className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-slate-900 font-medium"
               />
             </div>
@@ -2168,6 +2189,24 @@ export const BillForm: React.FC<Props> = ({
               />
             </div>
           </div>
+
+          {/* Historical Backfill Toggle */}
+          <label className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer hover:bg-slate-100/80 transition-colors text-xs">
+            <input
+              type="checkbox"
+              checked={isHistorical}
+              onChange={(e) => setIsHistorical(e.target.checked)}
+              className="mt-0.5 rounded border-slate-300 text-[#C87D4B] focus:ring-[#C87D4B]"
+            />
+            <div>
+              <div className="font-bold text-slate-900">
+                Historical Record (Before Go-Live Date)
+              </div>
+              <div className="text-[11px] text-slate-500">
+                Go-Live Date: <span className="font-mono font-semibold">{formatIsoToDDMMYYYY(effectiveGoLiveDate)}</span> · Stored for search, specs, dye codes &amp; PDF preview only. Excluded from live party balances &amp; stock adjustments.
+              </div>
+            </div>
+          </label>
 
           {/* Transport & Stereo Dye Details Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 bg-[#F4F6F6] p-3.5 rounded-xl border border-[#D8DCDD] text-xs">

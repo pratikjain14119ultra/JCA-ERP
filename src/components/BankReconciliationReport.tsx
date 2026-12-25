@@ -91,58 +91,17 @@ interface BankReconciliationReportProps {
   onAddCustomerPayment?: (billId: string, payment: Omit<CustomerPayment, 'id'>) => void;
 }
 
-// Sample initial bank statement rows for demonstration / zero-config experience if no bank statement imported yet
-const DEMO_BANK_ROWS: BankStatementRow[] = [
-  {
-    id: 'demo-bank-1',
-    date: '2026-08-01',
-    description: 'NEFT CR-N213948123-JAINAM PLASTICS PAYMENT',
-    amount: 150000,
-    type: 'credit',
-    referenceNo: 'N213948123',
-    matchedPartyName: 'Jainam Plastics',
-  },
-  {
-    id: 'demo-bank-2',
-    date: '2026-08-03',
-    description: 'UPI/62183910293/SHREE POLYMERS/REI',
-    amount: 48000, // Intentional amount mismatch vs 50,000 system payment
-    type: 'credit',
-    referenceNo: '62183910293',
-    matchedPartyName: 'Shree Polymers',
-  },
-  {
-    id: 'demo-bank-3',
-    date: '2026-08-07',
-    description: 'IMPS/INB/73910284920/SUPREME PACK',
-    amount: 75000,
-    type: 'credit',
-    referenceNo: '73910284920',
-    matchedPartyName: 'Supreme Packaging',
-  },
-  {
-    id: 'demo-bank-4',
-    date: '2026-08-08',
-    description: 'RTGS CR-R83910294-APEX INDUSTRIES',
-    amount: 210000,
-    type: 'credit',
-    referenceNo: 'R83910294',
-    matchedPartyName: 'Apex Industries',
-  },
-];
-
 export const BankReconciliationReport: React.FC<BankReconciliationReportProps> = ({
   bills,
   parties,
   customBankRows,
   onAddCustomerPayment,
 }) => {
-  // Local state for active bank rows (combining imported rows or demo rows)
+  // Local state for active bank rows (strictly empty until a bank statement is imported)
   const [bankRows, setBankRows] = useState<BankStatementRow[]>(() => {
     if (customBankRows && customBankRows.length > 0) {
       return customBankRows;
     }
-    // Try reading from localStorage where BankStatementImporter might save parsed transactions
     try {
       const stored = localStorage.getItem('jainam_bank_last_imported_txns');
       if (stored) {
@@ -164,7 +123,7 @@ export const BankReconciliationReport: React.FC<BankReconciliationReportProps> =
     } catch (e) {
       console.warn('Failed to parse cached bank transactions', e);
     }
-    return DEMO_BANK_ROWS;
+    return [];
   });
 
   // Force-Link Modal State

@@ -148,6 +148,7 @@ export const PredictiveCashFlowVisualizer: React.FC<PredictiveCashFlowVisualizer
     }> = [];
 
     bills.forEach((b) => {
+      if (b.isHistorical) return;
       const balance = b.customerBalanceDue ?? 0;
       if (balance <= 0 || b.customerPaymentStatus === 'fully_paid') return;
 

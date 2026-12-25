@@ -106,6 +106,14 @@ export const Dashboard: React.FC<Props> = ({
     let vaultBillsCount = 0;
 
     for (const b of filteredBills) {
+      if (isVaultBill(b)) {
+        vaultBillsCount += 1;
+      } else {
+        gstBillsCount += 1;
+      }
+      // Historical backfill bills do not affect live financial KPIs or party dues
+      if (b.isHistorical) continue;
+
       totalSales += Number(b.totalSaleAmount || 0);
       totalCost += Number(b.totalCostAmount || 0);
       const recv = Number(b.customerBalanceDue || 0);
@@ -116,12 +124,6 @@ export const Dashboard: React.FC<Props> = ({
       if (recv > 0 && isOverdue(b.dueDate, recv)) {
         overdueCount += 1;
         overdueAmount += recv;
-      }
-
-      if (isVaultBill(b)) {
-        vaultBillsCount += 1;
-      } else {
-        gstBillsCount += 1;
       }
     }
 
@@ -148,7 +150,7 @@ export const Dashboard: React.FC<Props> = ({
 
   const overdueBills = useMemo(() => {
     return filteredBills
-      .filter((b) => (b.customerBalanceDue || 0) > 0 && isOverdue(b.dueDate, b.customerBalanceDue))
+      .filter((b) => !b.isHistorical && (b.customerBalanceDue || 0) > 0 && isOverdue(b.dueDate, b.customerBalanceDue))
       .sort((a, b) => getDaysOverdue(b.dueDate) - getDaysOverdue(a.dueDate))
       .slice(0, 5);
   }, [filteredBills]);
@@ -212,22 +214,17 @@ export const Dashboard: React.FC<Props> = ({
   );
 
   return (
-    <div className="space-y-6 pb-12">
-      {/* Header Row */}
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between border-b border-slate-200 pb-5">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-            Financial Overview
-          </h1>
-          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-            <span>{bills.length} invoices recorded</span>
-            <span aria-hidden="true">·</span>
-            <span>{customerCount} customers</span>
-            <span aria-hidden="true">·</span>
-            <span>{supplierCount} suppliers</span>
-            <span aria-hidden="true">·</span>
-            <span>{isNonGstUnlocked ? 'Series 1 GST + Series 2 Vault active' : 'Series 1 GST Ledger active'}</span>
-          </div>
+    <div className="space-y-4 pb-12">
+      {/* Compact Summary & Quick Actions Bar (title lives in top Navbar) */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-slate-200 pb-3.5">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+          <span className="font-medium text-slate-700">{bills.length} invoices recorded</span>
+          <span aria-hidden="true">·</span>
+          <span>{customerCount} customers</span>
+          <span aria-hidden="true">·</span>
+          <span>{supplierCount} suppliers</span>
+          <span aria-hidden="true">·</span>
+          <span>{isNonGstUnlocked ? 'Series 1 GST + Series 2 Vault active' : 'Series 1 GST Ledger active'}</span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -543,7 +540,7 @@ export const Dashboard: React.FC<Props> = ({
                       bill.totalSaleAmount
                     );
                     const overdueDays =
-                      (bill.customerBalanceDue || 0) > 0 && isOverdue(bill.dueDate, bill.customerBalanceDue)
+                      !bill.isHistorical && (bill.customerBalanceDue || 0) > 0 && isOverdue(bill.dueDate, bill.customerBalanceDue)
                         ? getDaysOverdue(bill.dueDate)
                         : 0;
                     const vaultFlag = isVaultBill(bill);
@@ -562,6 +559,7 @@ export const Dashboard: React.FC<Props> = ({
                           <div className="text-[11px] text-slate-500 font-mono tabular-nums">
                             {formatDate(bill.date)}
                             {vaultFlag ? ' · Vault' : ' · GST'}
+                            {bill.isHistorical ? ' · Historical' : ''}
                           </div>
                         </td>
                         <td className="py-3 px-3 max-w-[220px]">
@@ -583,12 +581,16 @@ export const Dashboard: React.FC<Props> = ({
                           {formatCurrency(margin)}
                         </td>
                         <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
-                          {formatCurrency(bill.customerBalanceDue || 0)}
+                          {formatCurrency(bill.isHistorical ? 0 : (bill.customerBalanceDue || 0))}
                         </td>
                         <td className="py-3 pl-3 pr-5 text-right whitespace-nowrap">
-                          <span className={`font-medium ${overdueDays > 0 ? 'text-rose-700' : paymentMeta.cls}`}>
-                            {overdueDays > 0 ? `${overdueDays}d overdue` : paymentMeta.label}
-                          </span>
+                          {bill.isHistorical ? (
+                            <span className="font-medium text-slate-500">Historical</span>
+                          ) : (
+                            <span className={`font-medium ${overdueDays > 0 ? 'text-rose-700' : paymentMeta.cls}`}>
+                              {overdueDays > 0 ? `${overdueDays}d overdue` : paymentMeta.label}
+                            </span>
+                          )}
                         </td>
                       </tr>
                     );

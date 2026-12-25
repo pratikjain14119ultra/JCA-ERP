@@ -21,61 +21,23 @@ import { PendingSyncItem } from './OfflineSyncManager';
 const STORAGE_KEY = 'jainam_recent_activity_history';
 const QUEUE_KEY = 'jainam_pending_offline_queue';
 
-const INITIAL_DEMO_ACTIVITIES: PendingSyncItem[] = [
-  {
-    id: 'demo-act-1',
-    type: 'CREATE_BILL',
-    summary: 'Created Invoice #JP-2026-089 for Arihant Fabrics',
-    timestamp: '10:45 AM',
-    status: 'synced',
-  },
-  {
-    id: 'demo-act-2',
-    type: 'PAYMENT',
-    summary: 'Received Customer Payment ₹45,000 (Ref: HDFC UPI)',
-    timestamp: '10:30 AM',
-    status: 'synced',
-  },
-  {
-    id: 'demo-act-3',
-    type: 'EXPENSE',
-    summary: 'Added Expense ₹2,400 (Factory Electrical Maintenance)',
-    timestamp: '09:15 AM',
-    status: 'synced',
-  },
-  {
-    id: 'demo-act-4',
-    type: 'STOCK_UPDATE',
-    summary: 'Updated inventory for Poly Film Roll (350 Micron)',
-    timestamp: 'Yesterday',
-    status: 'synced',
-  },
-  {
-    id: 'demo-act-5',
-    type: 'PARTY_UPDATE',
-    summary: 'Saved Party details for Vardhman Textiles (GSTIN Verified)',
-    timestamp: 'Yesterday',
-    status: 'synced',
-  },
-];
-
 export const RecentActivityWidget: React.FC = () => {
   const [activities, setActivities] = useState<PendingSyncItem[]>(() => {
     try {
       const historyStr = localStorage.getItem(STORAGE_KEY);
       if (historyStr) {
         const parsed = JSON.parse(historyStr);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed)) return parsed;
       }
       const queueStr = localStorage.getItem(QUEUE_KEY);
       if (queueStr) {
         const parsedQueue = JSON.parse(queueStr);
-        if (Array.isArray(parsedQueue) && parsedQueue.length > 0) return parsedQueue;
+        if (Array.isArray(parsedQueue)) return parsedQueue;
       }
     } catch (e) {
       // ignore JSON errors
     }
-    return INITIAL_DEMO_ACTIVITIES;
+    return [];
   });
 
   const [showAll, setShowAll] = useState<boolean>(false);
@@ -86,7 +48,7 @@ export const RecentActivityWidget: React.FC = () => {
       const historyStr = localStorage.getItem(STORAGE_KEY);
       if (historyStr) {
         const parsed = JSON.parse(historyStr);
-        if (Array.isArray(parsed) && parsed.length > 0) {
+        if (Array.isArray(parsed)) {
           setActivities(parsed);
           return;
         }
@@ -94,13 +56,13 @@ export const RecentActivityWidget: React.FC = () => {
       const queueStr = localStorage.getItem(QUEUE_KEY);
       if (queueStr) {
         const parsedQueue = JSON.parse(queueStr);
-        if (Array.isArray(parsedQueue) && parsedQueue.length > 0) {
+        if (Array.isArray(parsedQueue)) {
           setActivities(parsedQueue);
           return;
         }
       }
     } catch (e) {}
-    setActivities(INITIAL_DEMO_ACTIVITIES);
+    setActivities([]);
   };
 
   useEffect(() => {

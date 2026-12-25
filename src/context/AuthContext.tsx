@@ -1,24 +1,23 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { User as FirebaseUser } from 'firebase/auth';
-import {
-  auth,
-  signInWithGoogle,
-  checkRedirectAuth,
-  signOutFromFirebase,
-  subscribeToAuth,
-  validateFirestoreConnection,
-  AppUserProfile,
-  syncUserProfile,
-  syncCompleteStateToFirestore,
-  loadBillsFromFirestore,
-  loadPartiesFromFirestore,
-  loadInventoryFromFirestore,
-  loadExpensesFromFirestore,
-} from '../services/firebase';
+import React, { createContext, useContext, useState } from 'react';
 import { Bill, Party, InventoryItem, Expense } from '../types';
 
+export interface LocalAuthUser {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  photoURL: string | null;
+}
+
+export interface AppUserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: string;
+  photoURL?: string;
+}
+
 interface AuthContextType {
-  currentUser: FirebaseUser | null;
+  currentUser: LocalAuthUser | null;
   userProfile: AppUserProfile | null;
   isLoadingAuth: boolean;
   isCloudSyncing: boolean;
@@ -42,7 +41,7 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType>({
   currentUser: null,
   userProfile: null,
-  isLoadingAuth: true,
+  isLoadingAuth: false,
   isCloudSyncing: false,
   lastCloudSync: null,
   signInWithGoogleUser: async () => {},
@@ -52,104 +51,53 @@ const AuthContext = createContext<AuthContextType>({
 });
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(null);
+  const [currentUser, setCurrentUser] = useState<LocalAuthUser | null>(null);
   const [userProfile, setUserProfile] = useState<AppUserProfile | null>(null);
-  const [isLoadingAuth, setIsLoadingAuth] = useState<boolean>(true);
-  const [isCloudSyncing, setIsCloudSyncing] = useState<boolean>(false);
+  const [isLoadingAuth] = useState<boolean>(false);
+  const [isCloudSyncing] = useState<boolean>(false);
   const [lastCloudSync, setLastCloudSync] = useState<string | null>(() => {
-    return localStorage.getItem('jainam_last_cloud_sync') || null;
+    try {
+      return localStorage.getItem('jainam_last_storage_save_time') || null;
+    } catch {
+      return null;
+    }
   });
 
-  // Startup Connection Validation & Redirect Result Check
-  useEffect(() => {
-    validateFirestoreConnection().catch((err) => {
-      console.warn('[Firebase] Initial connection check notice:', err);
-    });
-
-    checkRedirectAuth()
-      .then((user) => {
-        if (user) {
-          setCurrentUser(user);
-        }
-      })
-      .catch((err) => {
-        console.warn('[Firebase Auth] Redirect result check note:', err);
-      });
-
-    const unsubscribe = subscribeToAuth((user) => {
-      setCurrentUser(user);
-      if (user) {
-        syncUserProfile(user)
-          .then((profile) => setUserProfile(profile))
-          .catch((err) => console.warn('[Firebase] sync profile failed:', err));
-      } else {
-        setUserProfile(null);
-      }
-      setIsLoadingAuth(false);
-    });
-
-    return () => unsubscribe();
-  }, []);
-
   const signInWithGoogleUser = async () => {
-    setIsLoadingAuth(true);
-    try {
-      const user = await signInWithGoogle();
-      setCurrentUser(user);
-      const profile = await syncUserProfile(user);
-      setUserProfile(profile);
-    } finally {
-      setIsLoadingAuth(false);
-    }
+    // Local desktop mode: cloud auth is optional and disabled by default
+    const localProfile: AppUserProfile = {
+      uid: 'local-owner',
+      email: 'owner@jainamerp.local',
+      displayName: 'Workspace Owner',
+      role: 'Admin',
+    };
+    setCurrentUser({
+      uid: localProfile.uid,
+      email: localProfile.email,
+      displayName: localProfile.displayName,
+      photoURL: null,
+    });
+    setUserProfile(localProfile);
   };
 
   const signOutUser = async () => {
-    await signOutFromFirebase();
     setCurrentUser(null);
     setUserProfile(null);
   };
 
-  const syncDataToCloud = async (data: {
-    bills: Bill[];
-    parties: Party[];
-    inventory: InventoryItem[];
-    expenses: Expense[];
-  }): Promise<boolean> => {
-    if (!currentUser) return false;
-    setIsCloudSyncing(true);
+  const syncDataToCloud = async (): Promise<boolean> => {
+    const timestamp = new Date().toISOString();
+    setLastCloudSync(timestamp);
     try {
-      const res = await syncCompleteStateToFirestore(currentUser.uid, data);
-      setLastCloudSync(res.timestamp);
-      localStorage.setItem('jainam_last_cloud_sync', res.timestamp);
-      return true;
-    } catch (err) {
-      console.error('[Firebase Firestore] Cloud sync failed:', err);
-      return false;
-    } finally {
-      setIsCloudSyncing(false);
+      localStorage.setItem('jainam_last_storage_save_time', timestamp);
+    } catch {
+      // ignore storage errors
     }
+    return true;
   };
 
   const pullDataFromCloud = async () => {
-    if (!currentUser) return null;
-    setIsCloudSyncing(true);
-    try {
-      const [bills, parties, inventory, expenses] = await Promise.all([
-        loadBillsFromFirestore(currentUser.uid),
-        loadPartiesFromFirestore(currentUser.uid),
-        loadInventoryFromFirestore(currentUser.uid),
-        loadExpensesFromFirestore(currentUser.uid),
-      ]);
-      const timestamp = new Date().toISOString();
-      setLastCloudSync(timestamp);
-      localStorage.setItem('jainam_last_cloud_sync', timestamp);
-      return { bills, parties, inventory, expenses };
-    } catch (err) {
-      console.error('[Firebase Firestore] Pull from cloud failed:', err);
-      return null;
-    } finally {
-      setIsCloudSyncing(false);
-    }
+    return null;
   };
 
   return (

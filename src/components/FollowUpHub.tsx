@@ -167,6 +167,7 @@ export const FollowUpHub: React.FC<Props> = ({
   const calculateMatchingBillsForRule = (rule: AutomatedReminderScheduleRule) => {
     if (!rule.enabled) return [];
     return bills.filter((b) => {
+      if (b.isHistorical) return false;
       if (b.customerBalanceDue <= 0) return false;
 
       if (rule.appliesTo === 'balance_gt_1000' && b.customerBalanceDue < 1000) return false;
@@ -296,6 +297,7 @@ export const FollowUpHub: React.FC<Props> = ({
 
   // Filter bills with Customer Balance Due > 0
   const customerUnpaidBills = bills.filter((b) => {
+    if (b.isHistorical) return false;
     if (b.customerBalanceDue <= 0) return false;
 
     // Location check
@@ -328,7 +330,7 @@ export const FollowUpHub: React.FC<Props> = ({
 
   // Calculate >30 Days Overdue Bills specifically for Urgent Reminders Engine
   const overdue30Bills = bills
-    .filter((b) => b.customerBalanceDue > 0 && getDaysOverdue(b.dueDate) > 30)
+    .filter((b) => !b.isHistorical && b.customerBalanceDue > 0 && getDaysOverdue(b.dueDate) > 30)
     .sort((a, b) => getDaysOverdue(b.dueDate) - getDaysOverdue(a.dueDate));
   const totalOverdue30Amount = overdue30Bills.reduce((acc, b) => acc + (b.customerBalanceDue || 0), 0);
 
@@ -355,11 +357,11 @@ export const FollowUpHub: React.FC<Props> = ({
   });
 
   // Calculate >7 Days Overdue Bills specifically
-  const overdue7Bills = bills.filter((b) => b.customerBalanceDue > 0 && getDaysOverdue(b.dueDate) > 7);
+  const overdue7Bills = bills.filter((b) => !b.isHistorical && b.customerBalanceDue > 0 && getDaysOverdue(b.dueDate) > 7);
   const totalOverdue7Amount = overdue7Bills.reduce((acc, b) => acc + (b.customerBalanceDue || 0), 0);
 
   // Calculate >3 Days Overdue Bills specifically for Auto-Followup
-  const overdue3Bills = bills.filter((b) => b.customerBalanceDue > 0 && getDaysOverdue(b.dueDate) > 3);
+  const overdue3Bills = bills.filter((b) => !b.isHistorical && b.customerBalanceDue > 0 && getDaysOverdue(b.dueDate) > 3);
   const totalOverdue3Amount = overdue3Bills.reduce((acc, b) => acc + (b.customerBalanceDue || 0), 0);
 
   const handleToggleAutoFollowup = (enabled: boolean) => {

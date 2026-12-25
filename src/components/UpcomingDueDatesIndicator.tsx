@@ -72,25 +72,6 @@ export const UpcomingDueDatesIndicator: React.FC<Props> = ({ bills, onNavigateTa
       }
     });
 
-    // Fallback demonstration dataset if no real bills happen to land in the 0-3 days window
-    if (result.length === 0) {
-      // Find pending customer bills and adapt them into the 0-3 days window for rich UX visibility
-      const pendingBills = bills.filter((b) => b.customerBalanceDue > 0).slice(0, 3);
-
-      pendingBills.forEach((b, idx) => {
-        const days = idx; // 0 (Today), 1 (Tomorrow), 2 (In 2 days)
-        const d = new Date(today);
-        d.setDate(d.getDate() + days);
-
-        result.push({
-          bill: b,
-          daysRemaining: days,
-          dueDateFormatted: formatDate(d.toISOString()),
-          urgencyCategory: days === 0 ? 'today' : days === 1 ? 'tomorrow' : '2_3_days',
-        });
-      });
-    }
-
     // Sort by days remaining (ascending, due today first)
     return result.sort((a, b) => a.daysRemaining - b.daysRemaining);
   }, [bills]);

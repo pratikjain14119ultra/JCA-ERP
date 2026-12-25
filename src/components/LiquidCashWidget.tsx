@@ -42,9 +42,9 @@ export const LiquidCashWidget: React.FC<Props> = ({
   const [openingBalance, setOpeningBalance] = useState<number>(() => {
     try {
       const saved = localStorage.getItem(BANK_BALANCE_KEY);
-      return saved !== null ? Number(saved) : 250000;
+      return saved !== null ? Number(saved) : 0;
     } catch {
-      return 250000;
+      return 0;
     }
   });
 
@@ -61,6 +61,7 @@ export const LiquidCashWidget: React.FC<Props> = ({
   // 1. Calculate Real-time System Inflows (Customer Payments received in system)
   const totalInflowsRecorded = useMemo(() => {
     return bills.reduce((sum, b) => {
+      if (b.isHistorical) return sum;
       const payments = b.customerPayments || [];
       const paymentSum = payments.reduce((pSum, p) => pSum + (p.amount || 0), 0);
       return sum + (paymentSum > 0 ? paymentSum : (b.customerPaidAmount || 0));
@@ -70,6 +71,7 @@ export const LiquidCashWidget: React.FC<Props> = ({
   // 2. Calculate Real-time System Outflows (Mfg payouts recorded in system)
   const totalOutflowsRecorded = useMemo(() => {
     return bills.reduce((sum, b) => {
+      if (b.isHistorical) return sum;
       const mfgPayments = b.manufacturerPayments || [];
       const paymentSum = mfgPayments.reduce((pSum, p) => pSum + (p.amount || 0), 0);
       return sum + (paymentSum > 0 ? paymentSum : (b.manufacturerPaidAmount || 0));

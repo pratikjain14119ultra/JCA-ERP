@@ -58,7 +58,9 @@ interface Props {
   expenses?: Expense[];
   startingBillSeq: number;
   billPrefix: string;
+  goLiveDate?: string;
   onUpdateBillSequence: (prefix: string, nextSeq: number) => void;
+  onUpdateGoLiveDate?: (dateIso: string) => void;
   onRestoreBackup: (restoredBills: Bill[], restoredParties: Party[]) => void;
   onOpenDataRecovery?: () => void;
   onResetAllData?: () => void;
@@ -72,7 +74,9 @@ export const BackupSettingsModal: React.FC<Props> = ({
   expenses = [],
   startingBillSeq,
   billPrefix,
+  goLiveDate,
   onUpdateBillSequence,
+  onUpdateGoLiveDate,
   onRestoreBackup,
   onOpenDataRecovery,
   onResetAllData,
@@ -80,6 +84,12 @@ export const BackupSettingsModal: React.FC<Props> = ({
 }) => {
   const [prefixInput, setPrefixInput] = useState(billPrefix);
   const [seqInput, setSeqInput] = useState(startingBillSeq);
+  const [goLiveDateInput, setGoLiveDateInput] = useState<string>(() => {
+    if (goLiveDate && /^\d{4}-\d{2}-\d{2}$/.test(goLiveDate)) return goLiveDate;
+    const saved = typeof window !== 'undefined' ? localStorage.getItem('jainam_go_live_date') : null;
+    if (saved && /^\d{4}-\d{2}-\d{2}$/.test(saved)) return saved;
+    return new Date().toISOString().split('T')[0];
+  });
   const [seqSavedSuccess, setSeqSavedSuccess] = useState(false);
   const [restoreLog, setRestoreLog] = useState<string | null>(null);
 
@@ -497,10 +507,14 @@ export const BackupSettingsModal: React.FC<Props> = ({
     reader.readAsText(file);
   };
 
-  // Save Sequence Number
+  // Save Sequence Number & Go-Live Date
   const handleSaveSequence = (e: React.FormEvent) => {
     e.preventDefault();
     onUpdateBillSequence(prefixInput, seqInput);
+    if (goLiveDateInput && /^\d{4}-\d{2}-\d{2}$/.test(goLiveDateInput)) {
+      localStorage.setItem('jainam_go_live_date', goLiveDateInput);
+      onUpdateGoLiveDate?.(goLiveDateInput);
+    }
     setSeqSavedSuccess(true);
     setTimeout(() => setSeqSavedSuccess(false), 2500);
   };
@@ -998,17 +1012,17 @@ export const BackupSettingsModal: React.FC<Props> = ({
             )}
           </div>
 
-          {/* SECTION 1: Starting Bill Sequence Configuration */}
-          <div className="bg-indigo-50/60 border border-indigo-200/80 p-4 rounded-xl space-y-3">
+          {/* SECTION 1: Starting Bill Sequence & Go-Live Date Configuration */}
+          <div className="bg-slate-50 border border-slate-200 p-4 rounded-xl space-y-3">
             <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
-              <Hash className="w-4 h-4 text-indigo-600" />
-              Configure Starting Bill Number Sequence
+              <Hash className="w-4 h-4 text-[#C87D4B]" />
+              Configure Bill Number Sequence & Go-Live Date
             </h3>
-            <p className="text-slate-600">
-              Set the next bill number to seamlessly continue from where your previous Excel sheet stopped.
+            <p className="text-slate-600 text-xs">
+              Set your bill sequence and Go-Live Date. Bills dated before the Go-Live Date are automatically flagged as Historical Backfill so they never double-count party balances or live stock.
             </p>
 
-            <form onSubmit={handleSaveSequence} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+            <form onSubmit={handleSaveSequence} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Prefix</label>
                 <input
@@ -1021,31 +1035,54 @@ export const BackupSettingsModal: React.FC<Props> = ({
               </div>
 
               <div>
-                <label className="block font-bold text-slate-700 mb-1">Next Number Counter</label>
+                <label className="block font-bold text-slate-700 mb-1">Next Counter</label>
                 <input
                   type="number"
                   value={seqInput}
                   onChange={(e) => setSeqInput(parseInt(e.target.value) || 1)}
-                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-bold text-indigo-700"
+                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-bold text-slate-900"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Go-Live Date (DD-MM-YYYY)
+                </label>
+                <input
+                  type="date"
+                  value={goLiveDateInput}
+                  onChange={(e) => setGoLiveDateInput(e.target.value)}
+                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-bold text-slate-900"
                 />
               </div>
 
               <button
                 type="submit"
-                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl transition-colors shadow-xs cursor-pointer flex items-center justify-center gap-1.5"
+                className="px-4 py-2 bg-[#1E2929] hover:bg-[#243333] text-white font-bold rounded-xl transition-colors shadow-xs cursor-pointer flex items-center justify-center gap-1.5"
               >
-                <Save className="w-4 h-4" />
-                <span>Save Sequence</span>
+                <Save className="w-4 h-4 text-[#C87D4B]" />
+                <span>Save Settings</span>
               </button>
             </form>
 
-            <div className="text-[11px] font-bold text-indigo-800 pt-1">
-              Next Bill will be generated as: <span className="underline">{prefixInput}{String(seqInput).padStart(3, '0')}</span>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-semibold text-slate-700 pt-1">
+              <span>
+                Next Bill: <strong className="font-mono">{prefixInput}{String(seqInput).padStart(3, '0')}</strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Go-Live Date:{' '}
+                <strong className="font-mono">
+                  {goLiveDateInput
+                    ? goLiveDateInput.split('-').reverse().join('-')
+                    : ''}
+                </strong>
+              </span>
             </div>
 
             {seqSavedSuccess && (
               <div className="text-emerald-700 font-bold flex items-center gap-1 text-xs">
-                <CheckCircle2 className="w-4 h-4" /> Sequence saved successfully!
+                <CheckCircle2 className="w-4 h-4" /> Sequence & Go-Live Date saved!
               </div>
             )}
           </div>

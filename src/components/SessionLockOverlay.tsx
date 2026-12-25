@@ -64,7 +64,7 @@ export const SessionLockOverlay: React.FC<SessionLockOverlayProps> = ({
       recordAuditLog(
         'ADMIN_LOCK_UNLOCKED',
         'Security',
-        'ERP Session resumed successfully from 15-minute Inactivity Auto-Lock.',
+        'ERP Session resumed successfully from 60-minute Inactivity Auto-Lock.',
         undefined,
         { reason: 'INACTIVITY_LOCK_RESUMED' },
         'Super Admin (PIN Verified)',
@@ -186,11 +186,11 @@ export const SessionLockOverlay: React.FC<SessionLockOverlayProps> = ({
               <Lock className="w-4 h-4 text-[#C87D4B]" />
               <span>ERP Session Locked</span>
               <span className="text-[10px] bg-[#1A2626] text-[#C87D4B] border border-[#C87D4B]/40 px-2 py-0.5 rounded-full font-mono">
-                15-MIN INACTIVITY
+                60-MIN INACTIVITY
               </span>
             </h3>
             <p className="text-xs text-[#D8DCDD] mt-0.5">
-              No user activity detected for 15+ minutes. Enter Admin PIN to resume work.
+              No user activity detected for 60+ minutes. Enter Admin PIN to resume work.
             </p>
           </div>
         </div>

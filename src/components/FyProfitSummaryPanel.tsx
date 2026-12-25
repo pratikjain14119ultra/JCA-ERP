@@ -107,6 +107,7 @@ export const FyProfitSummaryPanel: React.FC<Props> = ({ bills, onNavigateTab, on
   // Filter bills belonging to the selected FY
   const fyBills = useMemo(() => {
     return bills.filter((b) => {
+      if (b.isHistorical) return false;
       if (!b.date) return false;
       const bDate = b.date.slice(0, 10);
 

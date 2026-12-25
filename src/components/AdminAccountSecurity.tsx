@@ -216,7 +216,7 @@ export const AdminAccountSecurity: React.FC<AdminAccountSecurityProps> = ({
 
   const handleTrigger15MinInactivityLock = () => {
     window.dispatchEvent(new CustomEvent('trigger_session_lock'));
-    showNotice('Triggered full Session Lock (15-min Inactivity Sentinel).');
+    showNotice('Triggered full Session Lock (60-min Inactivity Sentinel).');
   };
 
   return (
@@ -357,14 +357,14 @@ export const AdminAccountSecurity: React.FC<AdminAccountSecurityProps> = ({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Fingerprint className="w-4 h-4 text-slate-600" />
-                <span className="font-extrabold text-xs text-slate-900">15-Min Inactivity Auto-Lock</span>
+                <span className="font-extrabold text-xs text-slate-900">60-Min Inactivity Auto-Lock</span>
               </div>
               <span className="text-[10px] bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-full border border-emerald-200">
                 ACTIVE
               </span>
             </div>
             <p className="text-[11px] text-slate-600 leading-relaxed">
-              Monitors user keystrokes, mouse moves, and touch inputs. Automatically locks the entire ERP screen after 15 minutes of zero activity.
+              Monitors user keystrokes, mouse moves, and touch inputs. Automatically locks the entire ERP screen after 60 minutes of zero activity.
             </p>
             <button
               type="button"

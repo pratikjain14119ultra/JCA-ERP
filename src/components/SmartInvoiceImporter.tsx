@@ -16,6 +16,7 @@ import {
   revokeQueueObjectUrls,
 } from '../utils/DocumentBatchManager';
 import { calculateNextBillNumbers, formatCurrency } from '../utils/formatters';
+import { getStoredGoLiveDate, isDateBeforeGoLive, formatIsoToDDMMYYYY } from '../utils/goLiveUtils';
 import { notifyChangesSaved } from './ChangesSavedToast';
 import {
   X,
@@ -50,6 +51,7 @@ export interface SmartInvoiceImporterProps {
   existingCatalog?: CatalogProduct[];
   initialDocTypeHint?: 'sales_bill' | 'purchase_bill';
   initialFiles?: File[];
+  goLiveDate?: string;
 }
 
 type QuantityUnitOption = 'kg' | 'pcs' | 'rolls' | 'bundles';
@@ -120,7 +122,9 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
   existingCatalog = [],
   initialDocTypeHint = 'purchase_bill',
   initialFiles,
+  goLiveDate,
 }) => {
+  const effectiveGoLiveDate = goLiveDate || getStoredGoLiveDate();
   const [queue, setQueue] = useState<DocumentQueueItem[]>([]);
   const [currentIndex, setCurrentIndex] = useState<number>(0);
   const [isDragging, setIsDragging] = useState<boolean>(false);
@@ -141,6 +145,9 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
   const [autoSortReason, setAutoSortReason] = useState<string>('');
   const [billNumber, setBillNumber] = useState<string>('');
   const [billDate, setBillDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [isHistorical, setIsHistorical] = useState<boolean>(() =>
+    isDateBeforeGoLive(new Date().toISOString().split('T')[0], effectiveGoLiveDate)
+  );
   const [dueDate, setDueDate] = useState<string>(() => {
     const d = new Date();
     d.setDate(d.getDate() + 15);
@@ -404,7 +411,10 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
       setSgstAmount(gstAmt - Math.round(gstAmt / 2));
       setIgstAmount(0);
     }
-  }, [activeItem?.id, activeItem?.extractedData]);
+
+    // Auto-pre-check Historical Record toggle when invoice date is strictly before Go-Live Date
+    setIsHistorical(isDateBeforeGoLive(ext.date || '', effectiveGoLiveDate));
+  }, [activeItem?.id, activeItem?.extractedData, effectiveGoLiveDate]);
 
   // Recalculate taxes cleanly when user changes Taxable Value, Ledger Tier, or GST Mode
   const recalcFromQtyRate = (nextQty: number, nextRate: number, nextDye: number, tier: 'gst' | 'non_gst', mode: 'intra' | 'inter') => {
@@ -601,22 +611,23 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
       buyQty,
       sellQty,
       conversionFactor: safeFactor,
-      buyRate: isPurchase ? rate : Math.round(rate * 0.85),
-      buyAmount: isPurchase ? taxableValue : Math.round(taxableValue * 0.85),
-      sellRate: isPurchase ? Math.round(rate * 1.15) : rate,
-      sellAmount: isPurchase ? Math.round(taxableValue * 1.15) : taxableValue,
+      buyRate: isPurchase ? rate : 0,
+      buyAmount: isPurchase ? taxableValue : 0,
+      sellRate: isPurchase ? 0 : rate,
+      sellAmount: isPurchase ? 0 : taxableValue,
     };
 
     const saleSub = isPurchase ? 0 : taxableValue;
     const saleGst = isPurchase ? 0 : totalGst;
     const saleTotal = isPurchase ? 0 : grandTotal;
 
-    const costSub = isPurchase ? taxableValue : lineItem.buyAmount;
-    const costGst = isPurchase ? totalGst : isVault ? 0 : Math.round(costSub * 0.18);
-    const costTotal = isPurchase ? grandTotal : costSub + costGst;
+    const costSub = isPurchase ? taxableValue : 0;
+    const costGst = isPurchase ? totalGst : 0;
+    const costTotal = isPurchase ? grandTotal : 0;
 
-    const netProfit = isPurchase ? 0 : saleTotal - costTotal;
-    const marginPct = saleTotal > 0 ? Math.round((netProfit / saleTotal) * 100) : 0;
+    // Leave net profit at 0 until purchase cost is linked to this sales bill
+    const netProfit = !isPurchase && costTotal > 0 ? saleTotal - costTotal : 0;
+    const marginPct = !isPurchase && costTotal > 0 && saleTotal > 0 ? Math.round((netProfit / saleTotal) * 100) : 0;
 
     return {
       id: `bill_imp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -649,17 +660,18 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
       orderStatus: 'completed',
       category: bagMaterial,
       customerPaidAmount: 0,
-      customerBalanceDue: saleTotal,
-      customerPaymentStatus: saleTotal > 0 ? 'unpaid' : 'fully_paid',
+      customerBalanceDue: isHistorical || isPurchase ? 0 : saleTotal,
+      customerPaymentStatus: isHistorical || isPurchase || saleTotal <= 0 ? 'fully_paid' : 'unpaid',
       customerPayments: [],
       manufacturerPaidAmount: 0,
-      manufacturerBalanceDue: costTotal,
-      manufacturerPaymentStatus: costTotal > 0 ? 'unpaid' : 'fully_paid',
+      manufacturerBalanceDue: isHistorical || !isPurchase ? 0 : costTotal,
+      manufacturerPaymentStatus: isHistorical || !isPurchase || costTotal <= 0 ? 'fully_paid' : 'unpaid',
       manufacturerPayments: [],
       isNonGstVault: isVault,
-      notes: `Imported via Smart Invoice Importer (${activeItem?.fileName || 'Document'}) · ${
-        isVault ? 'Series 2 Stealth Vault' : 'Series 1 Regular GST'
-      }`,
+      isHistorical,
+      notes: `${isHistorical ? '[Historical Backfill] ' : ''}Imported via Smart Invoice Importer (${
+        activeItem?.fileName || 'Document'
+      }) · ${isVault ? 'Series 2 Stealth Vault' : 'Series 1 Regular GST'}`,
     };
   };
 
@@ -814,6 +826,8 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                 },
               ];
 
+        const batchHistorical = isDateBeforeGoLive(bDate, effectiveGoLiveDate);
+
         const billObj: Bill = {
           id: `bill_batch_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`,
           masterRefNo: nums.masterRefNo,
@@ -834,22 +848,23 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
           subtotalSale: isPurchase ? 0 : sub,
           gstAmountSale: isPurchase ? 0 : gstAmt,
           totalSaleAmount: isPurchase ? 0 : tot,
-          subtotalCost: isPurchase ? sub : Math.round(sub * 0.85),
-          gstAmountCost: isPurchase ? gstAmt : tier === 'gst' ? Math.round(sub * 0.85 * 0.18) : 0,
-          totalCostAmount: isPurchase ? tot : Math.round(tot * 0.85),
-          netProfit: isPurchase ? 0 : Math.round(tot * 0.15),
-          profitMarginPercent: isPurchase ? 0 : 15,
+          subtotalCost: isPurchase ? sub : 0,
+          gstAmountCost: isPurchase ? gstAmt : 0,
+          totalCostAmount: isPurchase ? tot : 0,
+          netProfit: 0,
+          profitMarginPercent: 0,
           orderStatus: 'completed',
           customerPaidAmount: 0,
-          customerBalanceDue: isPurchase ? 0 : tot,
-          customerPaymentStatus: isPurchase ? 'fully_paid' : 'unpaid',
+          customerBalanceDue: batchHistorical || isPurchase || tot <= 0 ? 0 : tot,
+          customerPaymentStatus: batchHistorical || isPurchase || tot <= 0 ? 'fully_paid' : 'unpaid',
           customerPayments: [],
           manufacturerPaidAmount: 0,
-          manufacturerBalanceDue: isPurchase ? tot : Math.round(tot * 0.85),
-          manufacturerPaymentStatus: 'unpaid',
+          manufacturerBalanceDue: batchHistorical || !isPurchase || tot <= 0 ? 0 : tot,
+          manufacturerPaymentStatus: batchHistorical || !isPurchase || tot <= 0 ? 'fully_paid' : 'unpaid',
           manufacturerPayments: [],
           isNonGstVault: tier === 'non_gst',
-          notes: `Batch Approved via Smart Invoice Importer (${item.fileName})`,
+          isHistorical: batchHistorical,
+          notes: `${batchHistorical ? '[Historical Backfill] ' : ''}Batch Approved via Smart Invoice Importer (${item.fileName})`,
         };
 
         onSaveBill(billObj);
@@ -1423,7 +1438,11 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                     <input
                       type="date"
                       value={billDate}
-                      onChange={(e) => setBillDate(e.target.value)}
+                      onChange={(e) => {
+                        const nextDate = e.target.value;
+                        setBillDate(nextDate);
+                        setIsHistorical(isDateBeforeGoLive(nextDate, effectiveGoLiveDate));
+                      }}
                       className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
                     />
                   </div>
@@ -1439,6 +1458,24 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                     />
                   </div>
                 </div>
+
+                {/* Historical Record (Before Go-Live Date) Toggle */}
+                <label className="flex items-start gap-2.5 px-3 py-2.5 rounded-lg border border-slate-200 bg-slate-50/80 cursor-pointer hover:bg-slate-100/70 transition-colors">
+                  <input
+                    type="checkbox"
+                    checked={isHistorical}
+                    onChange={(e) => setIsHistorical(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 text-[#C87D4B] focus:ring-[#C87D4B]"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-900">
+                      Historical Record (Before Go-Live Date)
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Go-Live: <span className="font-mono">{formatIsoToDDMMYYYY(effectiveGoLiveDate)}</span> · Saved for search, specs &amp; PDF preview only. Will not affect live party balances or stock.
+                    </div>
+                  </div>
+                </label>
 
                 {/* Row 3: Party Search / Select + Auto-Create Party */}
                 <div className="space-y-2.5 pt-2 border-t border-slate-100">

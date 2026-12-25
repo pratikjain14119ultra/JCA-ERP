@@ -156,6 +156,8 @@ export interface Bill {
   printLogs?: PrintLogEntry[];
   attachments?: DocumentAttachment[];
   isNonGstVault?: boolean; // Flag if created in hidden Non-GST mode
+  /** If true, record predates Go-Live Date (backfill only: excluded from live Receivables/Payables and stock deltas) */
+  isHistorical?: boolean;
   fulfilledFromOldStock?: boolean; // True if bill/items were fulfilled from old opening stock
   auditTrail?: {
     id: string;

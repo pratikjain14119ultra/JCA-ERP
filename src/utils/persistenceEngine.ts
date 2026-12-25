@@ -19,6 +19,7 @@ export interface ErpBackupState {
   recurringBills?: any[];
   billPrefix?: string;
   nextBillSeq?: number;
+  goLiveDate?: string;
   vaultPinHash?: string;
   nonGstBillsEncrypted?: string;
   lastSavedAt?: string;

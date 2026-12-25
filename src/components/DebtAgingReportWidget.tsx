@@ -75,6 +75,7 @@ export const DebtAgingReportWidget: React.FC<DebtAgingReportWidgetProps> = ({
     }>();
 
     bills.forEach((b) => {
+      if (b.isHistorical) return;
       const balance = partyType === 'customer'
         ? (b.customerBalanceDue || 0)
         : (b.manufacturerBalanceDue || 0);

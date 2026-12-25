@@ -6,6 +6,7 @@ import { formatPhoneDisplay, getWhatsAppDirectLink } from '../utils/phoneUtils';
 import { generateManufacturerLedgerPdf } from '../utils/pdfGenerator';
 import { notifyInvoicePrint } from './ChangesSavedToast';
 import { LedgerDateRangePicker } from './LedgerDateRangePicker';
+import { OpeningBalanceImportModal } from './OpeningBalanceImportModal';
 import {
   Factory,
   Building2,
@@ -74,7 +75,10 @@ export const ManufacturerLedger: React.FC<Props> = ({
   const [newMfgShortName, setNewMfgShortName] = useState('');
   const [newMfgPhone, setNewMfgPhone] = useState('');
   const [newMfgCreditLimit, setNewMfgCreditLimit] = useState('');
+  const [newMfgOpeningBal, setNewMfgOpeningBal] = useState('');
+  const [newMfgOpeningType, setNewMfgOpeningType] = useState<'debit' | 'credit'>('credit');
   const [newMfgTaxType, setNewMfgTaxType] = useState<'gst' | 'non_gst'>('gst');
+  const [showOpeningImportModal, setShowOpeningImportModal] = useState(false);
 
   // Payment Form Modal state
   const [showPrintModal, setShowPrintModal] = useState(false);
@@ -99,9 +103,10 @@ export const ManufacturerLedger: React.FC<Props> = ({
   const openingBal = selectedMfg?.openingBalance || 0;
   const openingBalType = selectedMfg?.openingBalanceType || 'credit';
 
-  // Metrics
-  const totalCost = mfgBills.reduce((sum, b) => sum + b.totalCostAmount, 0);
-  const totalPaid = mfgBills.reduce((sum, b) => sum + b.manufacturerPaidAmount, 0);
+  // Critical Accounting Rule: exclude historical backfill bills from live Payables
+  const liveMfgBills = mfgBills.filter((b) => !b.isHistorical);
+  const totalCost = liveMfgBills.reduce((sum, b) => sum + b.totalCostAmount, 0);
+  const totalPaid = liveMfgBills.reduce((sum, b) => sum + b.manufacturerPaidAmount, 0);
   const totalPayable = (openingBalType === 'credit' ? openingBal : -openingBal) + totalCost - totalPaid;
 
   // Build Chronological Ledger Entries
@@ -136,6 +141,22 @@ export const ManufacturerLedger: React.FC<Props> = ({
   }
 
   mfgBills.forEach((b) => {
+    if (b.isHistorical) {
+      entries.push({
+        date: b.date,
+        type: 'purchase',
+        refNo: b.billNumber,
+        credit: 0,
+        debit: 0,
+        runningBalance: 0,
+        billId: b.id,
+        details: `[Historical Backfill] Purchase Bill #${b.billNumber} (${formatCurrency(b.totalCostAmount)} · excluded from live payable)`,
+        paymentMode: '-',
+        paymentRefNo: 'HIST',
+      });
+      return;
+    }
+
     // Add Purchase Credit
     entries.push({
       date: b.date,
@@ -287,8 +308,8 @@ export const ManufacturerLedger: React.FC<Props> = ({
       phone: newMfgPhone.trim() || '+91 90000 00000',
       taxPreference: newMfgTaxType,
       preferredPaymentMode: newMfgTaxType === 'gst' ? 'bank_transfer' : 'qr_code',
-      openingBalance: 0,
-      openingBalanceType: 'credit',
+      openingBalance: Math.max(0, parseFloat(newMfgOpeningBal) || 0),
+      openingBalanceType: newMfgOpeningType,
       creditLimit: creditLimitVal,
     };
 
@@ -301,6 +322,8 @@ export const ManufacturerLedger: React.FC<Props> = ({
     setNewMfgShortName('');
     setNewMfgPhone('');
     setNewMfgCreditLimit('');
+    setNewMfgOpeningBal('');
+    setNewMfgOpeningType('credit');
   };
 
   return (
@@ -337,6 +360,16 @@ export const ManufacturerLedger: React.FC<Props> = ({
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Add Manufacturer</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowOpeningImportModal(true)}
+                className="inline-flex items-center gap-1 px-3 py-1 text-xs font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-200 rounded-lg transition-colors cursor-pointer"
+                title="Import Opening Balances (CSV/Excel)"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-[#C87D4B]" />
+                <span>Import Opening Balances</span>
               </button>
             </div>
           </div>
@@ -548,10 +581,10 @@ export const ManufacturerLedger: React.FC<Props> = ({
               {manufacturers.map((mfg) => {
                 const isSelected = mfg.id === selectedMfgId;
                 const mfgBillsList = bills.filter(
-                  (b) => b.manufacturerId === mfg.id || b.manufacturerName?.toLowerCase() === mfg.name.toLowerCase()
+                  (b) => !b.isHistorical && (b.manufacturerId === mfg.id || b.manufacturerName?.toLowerCase() === mfg.name.toLowerCase())
                 );
-                const mfgPurchases = mfgBillsList.reduce((s, b) => s + (b.totalMfgCost || 0), 0);
-                const mfgPayments = mfgBillsList.reduce((s, b) => s + (b.mfgPaidAmount || 0), 0);
+                const mfgPurchases = mfgBillsList.reduce((s, b) => s + (b.totalCostAmount || 0), 0);
+                const mfgPayments = mfgBillsList.reduce((s, b) => s + (b.manufacturerPaidAmount || 0), 0);
                 const mfgOpening = mfg.openingBalance || 0;
                 const mfgOpeningType = mfg.openingBalanceType || 'credit';
                 const mfgNetPayable = (mfgOpeningType === 'credit' ? mfgOpening : -mfgOpening) + mfgPurchases - mfgPayments;
@@ -952,6 +985,32 @@ export const ManufacturerLedger: React.FC<Props> = ({
                 </p>
               </div>
 
+              <div className="grid grid-cols-3 gap-2">
+                <div className="col-span-2">
+                  <label className="block font-bold text-slate-700 mb-1">Opening Balance (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="e.g. 18500 (from Tally / Vyapar)"
+                    value={newMfgOpeningBal}
+                    onChange={(e) => setNewMfgOpeningBal(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Dr / Cr</label>
+                  <select
+                    value={newMfgOpeningType}
+                    onChange={(e) => setNewMfgOpeningType(e.target.value as 'debit' | 'credit')}
+                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 text-xs cursor-pointer"
+                  >
+                    <option value="credit">Cr (Payable)</option>
+                    <option value="debit">Dr (Advance)</option>
+                  </select>
+                </div>
+              </div>
+
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Payment Type Preference</label>
                 <div className="flex gap-2">
@@ -1148,6 +1207,16 @@ export const ManufacturerLedger: React.FC<Props> = ({
           </div>
         </div>
       )}
+
+      <OpeningBalanceImportModal
+        isOpen={showOpeningImportModal}
+        onClose={() => setShowOpeningImportModal(false)}
+        existingParties={parties}
+        defaultType="manufacturer"
+        onImportParties={(list) => {
+          list.forEach((p) => onAddParty?.(p));
+        }}
+      />
     </div>
   );
 };

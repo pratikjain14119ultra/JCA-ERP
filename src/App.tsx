@@ -73,6 +73,7 @@ import { CURRENT_APP_VERSION, isAppInReadOnlyMode } from './utils/VersionManager
 import { useStartupIntegrityCheck } from './hooks/useStartupIntegrityCheck';
 import { initDatabase } from './utils/database';
 import { loadErpStateFromDisk, saveErpStateToDisk } from './utils/persistenceEngine';
+import { getStoredGoLiveDate, saveGoLiveDate } from './utils/goLiveUtils';
 
 function serializeBillsForStorage(billsList: Bill[], pin: string): any[] {
   return billsList.map((b) => {
@@ -141,9 +142,9 @@ export default function App() {
     return () => window.removeEventListener('app_readonly_state_changed', handleReadOnlyEvent);
   }, []);
 
-  // 15-Minute Inactivity Auto-Lock Sentinel
+  // 60-Minute Inactivity Auto-Lock Sentinel
   useEffect(() => {
-    const INACTIVITY_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutes
+    const INACTIVITY_TIMEOUT_MS = 60 * 60 * 1000; // 60 minutes
     let inactivityTimer: any;
 
     const resetTimer = () => {
@@ -153,9 +154,9 @@ export default function App() {
         recordAuditLog(
           'ADMIN_LOCK_TRIGGERED',
           'Security',
-          'Application session automatically locked after 15 minutes of inactivity.',
+          'Application session automatically locked after 60 minutes of inactivity.',
           undefined,
-          { timeoutMinutes: 15 },
+          { timeoutMinutes: 60 },
           'Security Sentinel',
           'warning'
         );
@@ -498,6 +499,13 @@ export default function App() {
 
   // Non-GST Vault State - Locked by default for privacy/stealth
   const [isNonGstUnlocked, setIsNonGstUnlocked] = useState(false);
+  const [ledgerSeriesFilter, setLedgerSeriesFilter] = useState<'gst' | 'non_gst' | 'master'>('gst');
+
+  useEffect(() => {
+    if (!isNonGstUnlocked && ledgerSeriesFilter !== 'gst') {
+      setLedgerSeriesFilter('gst');
+    }
+  }, [isNonGstUnlocked, ledgerSeriesFilter]);
   const [nonGstPin, setNonGstPin] = useState(() => {
     return localStorage.getItem('jainam_nongst_pin') || '1234';
   });
@@ -784,6 +792,12 @@ export default function App() {
     return maxFromBills + 1;
   });
 
+  const [goLiveDate, setGoLiveDate] = useState<string>(() => getStoredGoLiveDate());
+
+  useEffect(() => {
+    saveGoLiveDate(goLiveDate);
+  }, [goLiveDate]);
+
   useEffect(() => {
     if (typeof window !== 'undefined') {
       localStorage.setItem('jainam_bill_prefix', billPrefix);
@@ -837,6 +851,9 @@ export default function App() {
         if (typeof disk.nextBillSeq === 'number' && disk.nextBillSeq >= 1) {
           setNextBillSeq(disk.nextBillSeq);
         }
+        if (typeof disk.goLiveDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(disk.goLiveDate)) {
+          setGoLiveDate(disk.goLiveDate);
+        }
       })
       .catch((err) => console.warn('[PersistenceEngine] Startup disk hydration notice:', err));
   }, []);
@@ -863,6 +880,7 @@ export default function App() {
         recurringBills,
         billPrefix,
         nextBillSeq,
+        goLiveDate,
       }).catch((err) => console.warn('[PersistenceEngine] Background disk sync notice:', err));
     }, 1500);
     return () => clearTimeout(timer);
@@ -879,6 +897,7 @@ export default function App() {
     recurringBills,
     billPrefix,
     nextBillSeq,
+    goLiveDate,
     nonGstPin,
   ]);
 
@@ -900,22 +919,12 @@ export default function App() {
         catalogProducts,
         startingBillSeq: nextBillSeq,
         billPrefix,
+        goLiveDate,
       };
 
-      checkAndTriggerAutoBackup(appData, (filename) => {
-        const timeStr = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
-        setAutoBackupToast({
-          show: true,
-          filename,
-          timestamp: timeStr,
-        });
-
-        notifyStorageSynced(`⚡ 24-Hour Auto-Backup Downloaded: ${filename}`);
-
-        // Auto-hide toast after 10 seconds
-        setTimeout(() => {
-          setAutoBackupToast(null);
-        }, 10000);
+      checkAndTriggerAutoBackup(appData, () => {
+        // Silent 24-hour snapshot saved to localStorage/disk without interrupting the user
+        notifyStorageSynced('Silent 24-hour snapshot saved');
       });
     };
 
@@ -985,25 +994,31 @@ export default function App() {
     localStorage.setItem('jainam_nongst_pin', nonGstPin);
   }, [nonGstPin]);
 
-  // Filter visible bills based on Non-GST Vault state
+  // Filter visible bills based on Non-GST Vault state & active Series switcher
   const visibleBills = bills.filter((b) => {
-    if (b.customerTaxType === 'non_gst' || b.manufacturerTaxType === 'non_gst' || b.isNonGstVault) {
-      return isNonGstUnlocked; // Only show non-gst bills if vault unlocked
+    const isVault = b.customerTaxType === 'non_gst' || b.manufacturerTaxType === 'non_gst' || Boolean(b.isNonGstVault);
+    if (!isNonGstUnlocked) {
+      return !isVault;
     }
-    return true; // GST bills always visible
+    if (ledgerSeriesFilter === 'gst') return !isVault;
+    if (ledgerSeriesFilter === 'non_gst') return isVault;
+    return true; // 'master' shows all combined
   });
 
   // Filter visible parties
   const visibleParties = parties.filter((p) => {
-    if (p.taxPreference === 'non_gst') {
-      return isNonGstUnlocked;
+    const isVault = p.taxPreference === 'non_gst';
+    if (!isNonGstUnlocked) {
+      return !isVault;
     }
+    if (ledgerSeriesFilter === 'gst') return !isVault;
+    if (ledgerSeriesFilter === 'non_gst') return isVault;
     return true;
   });
 
-  // Pending Followups Count (respects Stealth Vault visibility)
+  // Pending Followups Count (respects Stealth Vault visibility & excludes historical backfill records)
   const pendingFollowupsCount = visibleBills.filter(
-    (b) => (b.customerBalanceDue || 0) > 0 || b.orderStatus === 'pending' || b.orderStatus === 'in_production'
+    (b) => !b.isHistorical && ((b.customerBalanceDue || 0) > 0 || b.orderStatus === 'pending' || b.orderStatus === 'in_production')
   ).length;
 
   // Add Customer Payment Receipt
@@ -1157,6 +1172,7 @@ export default function App() {
 
   // Bi-Directional Old Stock Sync Helper (-1 = deduct stock, +1 = reverse/restore stock)
   const applyBillOldStockDelta = (bill: Bill, direction: -1 | 1, logMovement: boolean) => {
+    if (bill.isHistorical) return;
     const itemsList = Array.isArray(bill.items) ? bill.items : [];
     itemsList.forEach((item) => {
       if (!(item.isFromOldStock || bill.fulfilledFromOldStock)) return;
@@ -1235,19 +1251,21 @@ export default function App() {
     const saleTotal = rawSavedBill.totalSaleAmount || 0;
     const costTotal = rawSavedBill.totalCostAmount || 0;
     const dyeCost = rawSavedBill.stereoDyeCost || 0;
-    const custBal = Math.max(0, saleTotal - custPaid);
-    const mfgBal = Math.max(0, costTotal - mfgPaid);
+    const isHistorical = Boolean(rawSavedBill.isHistorical);
+    const custBal = isHistorical ? 0 : Math.max(0, saleTotal - custPaid);
+    const mfgBal = isHistorical ? 0 : Math.max(0, costTotal - mfgPaid);
     const computedProfit = saleTotal > 0 ? saleTotal - costTotal - dyeCost : rawSavedBill.netProfit || 0;
     const computedMargin = saleTotal > 0 ? Math.round((computedProfit / saleTotal) * 100) : 0;
 
     const savedBill: Bill = {
       ...rawSavedBill,
+      isHistorical,
       customerPayments: custPayments,
       manufacturerPayments: mfgPayments,
       customerPaidAmount: custPaid,
       customerBalanceDue: custBal,
       customerPaymentStatus:
-        saleTotal <= 0 || custBal === 0
+        isHistorical || saleTotal <= 0 || custBal === 0
           ? 'fully_paid'
           : custPaid > 0
           ? 'partially_paid'
@@ -1255,7 +1273,7 @@ export default function App() {
       manufacturerPaidAmount: mfgPaid,
       manufacturerBalanceDue: mfgBal,
       manufacturerPaymentStatus:
-        costTotal <= 0 || mfgBal === 0
+        isHistorical || costTotal <= 0 || mfgBal === 0
           ? 'fully_paid'
           : mfgPaid > 0
           ? 'partially_paid'
@@ -1736,6 +1754,7 @@ export default function App() {
       recurringBills: [],
       billPrefix,
       nextBillSeq: 1,
+      goLiveDate,
     }).catch(() => {});
   };
 
@@ -1874,6 +1893,8 @@ export default function App() {
           onOpenOnboarding={() => setIsOnboardingOpen(true)}
           onOpenAdminControl={() => setIsAdminControlOpen(true)}
           isNonGstUnlocked={isNonGstUnlocked}
+          ledgerSeriesFilter={ledgerSeriesFilter}
+          onChangeLedgerSeries={setLedgerSeriesFilter}
           isEasyMode={isEasyMode}
           onToggleEasyMode={handleToggleEasyMode}
           onNewBill={() => {
@@ -1888,6 +1909,8 @@ export default function App() {
           }}
           onOpenAutoExtractor={() => handleOpenSmartImporter(undefined, 'sales_bill')}
           onOpenReportsCenter={() => setIsReportsCenterOpen(true)}
+          onOpenBankImporter={() => setActiveTab('bank-importer')}
+          onLockSession={() => setIsSessionLocked(true)}
           onToggleMobileSidebar={() => setIsMobileSidebarOpen((prev) => !prev)}
           onResetData={handleResetData}
           pendingFollowupsCount={pendingFollowupsCount}
@@ -2333,6 +2356,7 @@ export default function App() {
             initialBillToEdit={billToEdit || undefined}
             isNonGstUnlocked={isNonGstUnlocked}
             catalogProducts={catalogProducts}
+            goLiveDate={goLiveDate}
             onOpenSecretVault={() => setIsNonGstVaultOpen(true)}
             onSaveBill={(b) => {
               handleSaveBill(b);
@@ -2358,6 +2382,8 @@ export default function App() {
             expenses={expenses}
             startingBillSeq={nextBillSeq}
             billPrefix={billPrefix}
+            goLiveDate={goLiveDate}
+            onUpdateGoLiveDate={setGoLiveDate}
             onUpdateBillSequence={(prefix, seq) => {
               setBillPrefix(prefix);
               setNextBillSeq(seq);
@@ -2589,6 +2615,8 @@ export default function App() {
         }}
         onExportAllData={handleExportAllData}
         isNonGstUnlocked={isNonGstUnlocked}
+        goLiveDate={goLiveDate}
+        onUpdateGoLiveDate={setGoLiveDate}
       />
 
       <UpdateDialog onNotify={(msg) => notifyStorageSynced(msg)} />
@@ -2705,6 +2733,7 @@ export default function App() {
         existingCatalog={catalogProducts}
         initialDocTypeHint={autoExtractorDocType}
         initialFiles={smartImporterInitialFiles}
+        goLiveDate={goLiveDate}
       />
 
       {/* On-Demand Reports Center (8 Enterprise Reports — PDF & Excel) */}

@@ -82,22 +82,51 @@ export function executeBackupDownload(appData: any, triggerType: '24h_auto' | 'm
   // 2. Save snapshot into IndexedDB/Local archive
   createBackupSnapshot(backupPayload);
 
-  // 3. Trigger browser-based file download
   const dateStr = now.toISOString().split('T')[0];
   const filename = `JAINAM_ERP_AUTO_BACKUP_${dateStr}.json`;
-  const jsonStr = JSON.stringify(backupPayload, null, 2);
-  const blob = new Blob([jsonStr], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
 
-  const downloadLink = document.createElement('a');
-  downloadLink.href = url;
-  downloadLink.download = filename;
-  document.body.appendChild(downloadLink);
-  downloadLink.click();
-  document.body.removeChild(downloadLink);
-  URL.revokeObjectURL(url);
+  // 3. Persist silent snapshot metadata into jainam_auto_snapshots_v1
+  try {
+    const rawSnapshots = localStorage.getItem('jainam_auto_snapshots_v1');
+    const existing = rawSnapshots ? JSON.parse(rawSnapshots) : [];
+    const list = Array.isArray(existing) ? existing : [];
+    const next = [
+      {
+        id: `snap-${Date.now()}`,
+        filename,
+        createdAt: timestampStr,
+        triggerType,
+        counts: {
+          bills: backupPayload.bills.length,
+          parties: backupPayload.parties.length,
+          inventory: backupPayload.inventory.length,
+          expenses: backupPayload.expenses.length,
+        },
+        payload: backupPayload,
+      },
+      ...list,
+    ].slice(0, 5);
+    localStorage.setItem('jainam_auto_snapshots_v1', JSON.stringify(next));
+  } catch {
+    // Ignore localStorage quota limits for large snapshots
+  }
 
-  // 4. Update last auto backup timestamp
+  // 4. Only trigger a browser file download when the user explicitly requests a manual download
+  if (triggerType === 'manual' && typeof document !== 'undefined') {
+    const jsonStr = JSON.stringify(backupPayload, null, 2);
+    const blob = new Blob([jsonStr], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+
+    const downloadLink = document.createElement('a');
+    downloadLink.href = url;
+    downloadLink.download = filename;
+    document.body.appendChild(downloadLink);
+    downloadLink.click();
+    document.body.removeChild(downloadLink);
+    URL.revokeObjectURL(url);
+  }
+
+  // 5. Update last auto backup timestamp
   if (typeof window !== 'undefined') {
     localStorage.setItem(LAST_AUTO_BACKUP_TIME_KEY, Date.now().toString());
   }

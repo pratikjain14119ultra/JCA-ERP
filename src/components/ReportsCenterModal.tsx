@@ -133,6 +133,7 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
     isNonGstUnlocked ? defaultSeries : 'gst'
   );
   const [selectedPartyId, setSelectedPartyId] = useState<string>('');
+  const [includeHistorical, setIncludeHistorical] = useState<boolean>(false);
 
   const effectiveSeries: ReportSeriesFilter =
     reportType === 'ca_gst_export' || !isNonGstUnlocked ? 'gst' : seriesFilter;
@@ -146,9 +147,11 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
     }
   };
 
-  // Filter bills by date range + ledger series
+  // Filter bills by date range + ledger series (excluding historical backfill unless toggled)
   const scopedBills = useMemo(() => {
+    const allowHist = includeHistorical && reportType !== 'ca_gst_export';
     return bills.filter((b) => {
+      if (!allowHist && b.isHistorical) return false;
       const d = (b.date || '').slice(0, 10);
       if (startDate && d < startDate) return false;
       if (endDate && d > endDate) return false;
@@ -158,7 +161,7 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
       if (effectiveSeries === 'non_gst') return vault;
       return true;
     });
-  }, [bills, startDate, endDate, effectiveSeries]);
+  }, [bills, startDate, endDate, effectiveSeries, includeHistorical, reportType]);
 
   const isNoteVault = (n: CreditDebitNote): boolean => {
     if (n.isNonGstVault) return true;
@@ -307,6 +310,7 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
 
         // Check all series-eligible bills so payments received in-range for prior-period invoices are captured
         bills.forEach((b) => {
+          if (!includeHistorical && b.isHistorical) return;
           const isVault = isVaultBill(b);
           if (effectiveSeries === 'gst' && isVault) return;
           if (effectiveSeries === 'non_gst' && !isVault) return;
@@ -728,7 +732,7 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
       return true;
     };
 
-    const gstBills = bills.filter((b) => !isVaultBill(b) && inRange(b.date));
+    const gstBills = bills.filter((b) => !b.isHistorical && !isVaultBill(b) && inRange(b.date));
     const gstSales = gstBills.filter((b) => (b.totalSaleAmount || 0) > 0);
     const gstPurchases = gstBills.filter((b) => (b.totalCostAmount || 0) > 0);
     const gstNotes = creditDebitNotes.filter((n) => n.status !== 'cancelled' && !isNoteVault(n) && inRange(n.date));
@@ -1106,12 +1110,25 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
               ))}
             </div>
 
-            {effectiveSeries === 'non_gst' && (
-              <span className="inline-flex items-center gap-1 text-xs text-slate-500">
-                <Lock className="w-3 h-3 text-[#C87D4B]" />
-                Viewing Series 2 Stealth Vault
-              </span>
-            )}
+            <div className="flex items-center gap-3 flex-wrap">
+              {reportType !== 'ca_gst_export' && (
+                <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={includeHistorical}
+                    onChange={(e) => setIncludeHistorical(e.target.checked)}
+                    className="w-3.5 h-3.5 rounded border-slate-300 text-[#243333] focus:ring-[#243333] cursor-pointer"
+                  />
+                  <span>Include Historical Backfill</span>
+                </label>
+              )}
+              {effectiveSeries === 'non_gst' && (
+                <span className="inline-flex items-center gap-1 text-xs text-slate-500">
+                  <Lock className="w-3 h-3 text-[#C87D4B]" />
+                  Viewing Series 2 Stealth Vault
+                </span>
+              )}
+            </div>
           </div>
         </div>
 

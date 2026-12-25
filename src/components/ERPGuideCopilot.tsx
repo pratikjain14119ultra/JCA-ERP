@@ -314,44 +314,7 @@ export const ERPGuideCopilot: React.FC<ERPGuideCopilotProps> = ({
 
   return (
     <>
-      {/* 1. FLOATING LAUNCHER BADGE (ALWAYS VISIBLE AT BOTTOM-RIGHT) */}
-      {!isOpen && (
-        <motion.div
-          initial={{ scale: 0.8, opacity: 0 }}
-          animate={{ scale: 1, opacity: 1 }}
-          transition={{ type: 'spring', stiffness: 260, damping: 20 }}
-          className="fixed bottom-6 right-6 z-40 no-print"
-        >
-          <button
-            onClick={onOpen}
-            className="group relative flex items-center gap-3 px-4 py-3 bg-gradient-to-r from-indigo-700 via-indigo-600 to-amber-600 hover:from-indigo-600 hover:to-amber-500 text-white rounded-full shadow-2xl hover:shadow-indigo-500/25 border-2 border-indigo-400/40 transition-all cursor-pointer"
-            title="Ask ERP Guide & Copilot (Shortcut: ? or F1)"
-          >
-            {/* Pulsing indicator */}
-            <span className="relative flex h-3 w-3">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-3 w-3 bg-amber-300"></span>
-            </span>
-
-            <div className="flex items-center gap-2">
-              <Compass className="w-5 h-5 text-amber-300 animate-spin-slow group-hover:rotate-45 transition-transform" />
-              <div className="text-left">
-                <div className="text-xs font-black tracking-wide flex items-center gap-1.5 leading-tight">
-                  <span>ERP Guide & Copilot</span>
-                  <span className="bg-amber-400/30 text-amber-200 text-[9px] font-bold px-1.5 py-0.2 rounded border border-amber-300/40">
-                    AI
-                  </span>
-                </div>
-                <div className="text-[10px] text-indigo-100 font-medium opacity-90 leading-tight">
-                  Knows all app features &bull; Press ?
-                </div>
-              </div>
-            </div>
-          </button>
-        </motion.div>
-      )}
-
-      {/* 2. SLIDE-OVER / DOCKED GUIDE PANEL OR FULL MODAL */}
+      {/* SLIDE-OVER / DOCKED GUIDE PANEL (Launched via Tools menu, Sidebar ?, or ?/F1 key) */}
       <AnimatePresence>
         {isOpen && (
           <div className="fixed inset-0 z-50 overflow-hidden no-print flex items-center justify-end">

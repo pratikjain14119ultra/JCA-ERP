@@ -197,7 +197,7 @@ export function generateCustomerLedgerPdf(
 
   // Customer Bills Filter
   const partyBills = bills.filter(
-    (b) => b.customerId === customer.id || b.customerName?.toLowerCase() === customer.name.toLowerCase()
+    (b) => !b.isHistorical && (b.customerId === customer.id || b.customerName?.toLowerCase() === customer.name.toLowerCase())
   );
 
   const totalBilled = partyBills.reduce((s, b) => s + b.totalSaleAmount, 0);
@@ -441,7 +441,7 @@ export function generateManufacturerLedgerPdf(
 
   // Manufacturer Bills
   const mfgBillsList = bills.filter(
-    (b) => b.manufacturerId === mfg.id || b.manufacturerName?.toLowerCase() === mfg.name.toLowerCase()
+    (b) => !b.isHistorical && (b.manufacturerId === mfg.id || b.manufacturerName?.toLowerCase() === mfg.name.toLowerCase())
   );
 
   const totalCost = mfgBillsList.reduce((s, b) => s + (b.totalCostAmount || 0), 0);

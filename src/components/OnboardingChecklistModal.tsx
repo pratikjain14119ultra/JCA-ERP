@@ -23,6 +23,7 @@ import {
   FileText,
 } from 'lucide-react';
 import { Bill, Party, InventoryItem } from '../types';
+import { getStoredGoLiveDate, saveGoLiveDate, formatIsoToDDMMYYYY } from '../utils/goLiveUtils';
 
 interface Props {
   isOpen: boolean;
@@ -35,6 +36,8 @@ interface Props {
   onOpenBackupSettings: () => void;
   onExportAllData?: () => void;
   isNonGstUnlocked?: boolean;
+  goLiveDate?: string;
+  onUpdateGoLiveDate?: (isoDate: string) => void;
 }
 
 interface StepItem {
@@ -64,10 +67,13 @@ export const OnboardingChecklistModal: React.FC<Props> = ({
   onOpenBackupSettings,
   onExportAllData,
   isNonGstUnlocked = false,
+  goLiveDate,
+  onUpdateGoLiveDate,
 }) => {
   const [completedSteps, setCompletedSteps] = useState<string[]>([]);
   const [isEnvironmentLocked, setIsEnvironmentLocked] = useState<boolean>(false);
   const [activeStepIndex, setActiveStepIndex] = useState<number>(0);
+  const [localGoLiveDate, setLocalGoLiveDate] = useState<string>(() => goLiveDate || getStoredGoLiveDate());
 
   useEffect(() => {
     try {
@@ -262,6 +268,32 @@ export const OnboardingChecklistModal: React.FC<Props> = ({
         </div>
 
         {/* Progress Bar Header Banner */}
+        <div className="bg-white border-b border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div>
+            <div className="font-semibold text-slate-900">Go-Live Date (Historical Cutover)</div>
+            <div className="text-[11px] text-slate-500">
+              Bills before{' '}
+              <span className="font-mono font-medium text-slate-700">
+                {formatIsoToDDMMYYYY(localGoLiveDate)}
+              </span>{' '}
+              are auto-marked Historical Backfill (won&apos;t double-count live balances or stock).
+            </div>
+          </div>
+          <input
+            type="date"
+            value={localGoLiveDate}
+            onChange={(e) => {
+              const nextDate = e.target.value;
+              setLocalGoLiveDate(nextDate);
+              if (nextDate && /^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
+                saveGoLiveDate(nextDate);
+                onUpdateGoLiveDate?.(nextDate);
+              }
+            }}
+            className="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 font-mono text-xs text-slate-900"
+          />
+        </div>
+
         <div className="bg-slate-100 border-b border-slate-200 p-4 flex flex-col sm:flex-row items-center justify-between gap-3">
           <div className="w-full sm:w-2/3 space-y-1.5">
             <div className="flex items-center justify-between text-xs font-black text-slate-800">
@@ -270,7 +302,7 @@ export const OnboardingChecklistModal: React.FC<Props> = ({
             </div>
             <div className="w-full bg-slate-200 rounded-full h-2.5 overflow-hidden">
               <div
-                className="bg-gradient-to-r from-indigo-600 to-purple-600 h-full transition-all duration-500 ease-out"
+                className="bg-[#C87D4B] h-full transition-all duration-500 ease-out"
                 style={{ width: `${progressPercent}%` }}
               />
             </div>

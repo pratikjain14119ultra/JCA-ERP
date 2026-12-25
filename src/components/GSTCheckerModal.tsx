@@ -87,14 +87,14 @@ export const GSTCheckerModal: React.FC<Props> = ({
     return `${year}-${month}` === ymKey;
   };
 
-  // Filtered Sales Bills (GSTR-1) for selected month
+  // Filtered Sales Bills (GSTR-1) for selected month (live bills only)
   const monthlySalesBills = bills.filter(
-    (b) => isDateInMonth(b.date, selectedYearMonth) && (b.customerTaxType === 'gst' || (b.gstAmountSale || 0) > 0)
+    (b) => !b.isHistorical && isDateInMonth(b.date, selectedYearMonth) && (b.customerTaxType === 'gst' || (b.gstAmountSale || 0) > 0)
   );
 
-  // Filtered Purchase Bills (GSTR-3B) for selected month
+  // Filtered Purchase Bills (GSTR-3B) for selected month (live bills only)
   const monthlyPurchaseBills = bills.filter(
-    (b) => isDateInMonth(b.date, selectedYearMonth) && (b.manufacturerTaxType === 'gst' || (b.gstAmountCost || 0) > 0)
+    (b) => !b.isHistorical && isDateInMonth(b.date, selectedYearMonth) && (b.manufacturerTaxType === 'gst' || (b.gstAmountCost || 0) > 0)
   );
 
   // Filtered Expenses (ITC) for selected month

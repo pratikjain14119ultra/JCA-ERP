@@ -2689,6 +2689,14 @@ export const BillsList: React.FC<Props> = ({
                           <span className="font-bold text-slate-900 text-sm group-hover:text-indigo-600 transition-colors">
                             {bill.billNumber}
                           </span>
+                          {bill.isHistorical && (
+                            <span
+                              className="inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200"
+                              title="Historical Backfill (Before Go-Live Date) — excluded from live balances & stock"
+                            >
+                              Historical
+                            </span>
+                          )}
                           {bill.totalSaleAmount >= highValueThreshold && (
                             <span
                               className="inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 rounded-full bg-gradient-to-r from-purple-900 via-indigo-900 to-slate-900 text-amber-300 border border-purple-400/50 shadow-2xs cursor-help"

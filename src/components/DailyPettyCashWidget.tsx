@@ -69,56 +69,18 @@ const CATEGORY_MAP: Record<PettyCashCategory, { label: string; icon: any; color:
 
 const getTodayString = () => new Date().toISOString().split('T')[0];
 
-const INITIAL_DEMO_ENTRIES: PettyCashEntry[] = [
-  {
-    id: 'petty-demo-1',
-    date: getTodayString(),
-    time: '09:30 AM',
-    timestamp: Date.now() - 3600000 * 4,
-    type: 'refill',
-    category: 'cash_refill',
-    amount: 2000,
-    description: 'Daily Morning Cash Drawer Allocation',
-    paidToOrBy: 'Main Cashier',
-    voucherNo: 'PC-REF-001',
-  },
-  {
-    id: 'petty-demo-2',
-    date: getTodayString(),
-    time: '11:15 AM',
-    timestamp: Date.now() - 3600000 * 2,
-    type: 'expense',
-    category: 'tea_snacks',
-    amount: 80,
-    description: 'Tea & Biscuits for Factory Visitors',
-    paidToOrBy: 'Chai Vendor',
-    voucherNo: 'PC-EXP-001',
-  },
-  {
-    id: 'petty-demo-3',
-    date: getTodayString(),
-    time: '01:45 PM',
-    timestamp: Date.now() - 1800000,
-    type: 'expense',
-    category: 'courier',
-    amount: 150,
-    description: 'DTDC Speed Post for Sample Bag Dispatch',
-    paidToOrBy: 'DTDC Courier',
-    voucherNo: 'PC-EXP-002',
-  },
-];
-
 export const DailyPettyCashWidget: React.FC = () => {
   const [entries, setEntries] = useState<PettyCashEntry[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY_ENTRIES);
       if (saved) {
-        return JSON.parse(saved);
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
       }
     } catch (e) {
       console.error('Error loading petty cash entries:', e);
     }
-    return INITIAL_DEMO_ENTRIES;
+    return [];
   });
 
   const [openingBalances, setOpeningBalances] = useState<Record<string, number>>(() => {
@@ -128,7 +90,7 @@ export const DailyPettyCashWidget: React.FC = () => {
     } catch (e) {
       console.error('Error loading opening balances:', e);
     }
-    return { [getTodayString()]: 1000 };
+    return {};
   });
 
   const [selectedDate, setSelectedDate] = useState<string>(getTodayString());
@@ -177,7 +139,7 @@ export const DailyPettyCashWidget: React.FC = () => {
   };
 
   // Current selected day's opening balance
-  const currentOpeningBal = openingBalances[selectedDate] ?? 1000;
+  const currentOpeningBal = openingBalances[selectedDate] ?? 0;
 
   // Entries filtered by selected date
   const selectedDateEntries = useMemo(() => {
