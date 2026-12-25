@@ -141,9 +141,9 @@ async function startServer() {
     })
   );
 
-  // Initialize Gemini AI Client lazily/safely
-  const getAiClient = () => {
-    const apiKey = process.env.GEMINI_API_KEY;
+  // Initialize Gemini AI Client lazily/safely (supports optional user-supplied desktop key)
+  const getAiClient = (overrideApiKey?: string) => {
+    const apiKey = (overrideApiKey || "").trim() || process.env.GEMINI_API_KEY;
     if (!apiKey) {
       return null;
     }
@@ -383,32 +383,38 @@ async function startServer() {
     }
   });
 
-  // Automated Bill Data Extractor API (Sales Bills & Purchase Bills)
+  // Automated Bill Data Extractor API (Gemini 2.5 Flash Vision — Sales & Purchase Bills)
   app.post("/api/extract-bill", async (req, res) => {
     try {
-      const { imageBase64, mimeType, textContent, docTypeHint, fileName } = req.body;
-      const ai = getAiClient();
+      const { imageBase64, mimeType, textContent, docTypeHint, fileName, geminiApiKey } = req.body || {};
+      const headerKey = typeof req.headers["x-gemini-api-key"] === "string" ? req.headers["x-gemini-api-key"] : "";
+      const ai = getAiClient(headerKey || geminiApiKey);
 
       if (!ai) {
-        // Use local parser engine if Gemini API key not present
-        const { extractInvoiceFromText } = await import("./src/utils/billExtractorEngine.js");
-        const fallback = extractInvoiceFromText(
-          textContent || `Extracted Invoice from ${fileName || "Physical Document"}`,
-          docTypeHint || "sales_bill",
-          fileName || "Invoice_Document"
-        );
-        return res.json({ success: true, bill: fallback, source: "local_rule_engine" });
+        return res.status(400).json({
+          success: false,
+          code: "MISSING_API_KEY",
+          error: "AI OCR key not set — add your Gemini API Key in Settings for instant auto-reading, or fill fields manually.",
+        });
+      }
+
+      if (!imageBase64 && !textContent) {
+        return res.status(400).json({
+          success: false,
+          code: "MISSING_DOCUMENT",
+          error: "No invoice image, PDF, or text content provided for OCR.",
+        });
       }
 
       const parts: any[] = [];
 
-      // If image base64 provided
+      // Attach PDF or Image as inlineData base64
       if (imageBase64) {
-        let cleanBase64 = imageBase64;
+        let cleanBase64 = String(imageBase64);
         let cleanMime = mimeType || "image/jpeg";
-        if (imageBase64.includes(";base64,")) {
-          const split = imageBase64.split(";base64,");
-          cleanMime = split[0].replace("data:", "");
+        if (cleanBase64.includes(";base64,")) {
+          const split = cleanBase64.split(";base64,");
+          cleanMime = split[0].replace("data:", "") || cleanMime;
           cleanBase64 = split[1];
         }
         parts.push({
@@ -419,7 +425,6 @@ async function startServer() {
         });
       }
 
-      // If OCR or raw text provided
       if (textContent) {
         parts.push({
           text: `DOCUMENT RAW TEXT:\n${textContent}`,
@@ -427,122 +432,122 @@ async function startServer() {
       }
 
       parts.push({
-        text: `You are an expert OCR and Invoice Data Extraction AI for Jainam ERP (by Jainam Corp & Allied Services / JCA Services — Industrial Packaging Solutions).
-Carefully inspect this ${docTypeHint || "sales or purchase bill/tax invoice document"}.
-Extract all invoice metadata, party details, line items with packaging specifications (bag size e.g. 16x24, gauge e.g. 235 Micron, material e.g. HM-HDPE / LDPE / Pouch), conversion factors (1 Kg = X Pcs), quantities in Kg and Pcs, buy/sell rates, subtotal, GST amounts (CGST/SGST/IGST), transport and LR details.
+        text: `You are an expert Indian GST & Non-GST Tax Invoice OCR engine for Jainam ERP (JCA Services, Gujarat, state code 24).
+Carefully inspect EVERY field of this ${docTypeHint === "purchase_bill" ? "Purchase Bill / Supplier Tax Invoice" : docTypeHint === "sales_bill" ? "Sales Invoice" : "Tax Invoice / Bill"} document.
+Do NOT guess or invent values from the filename (${fileName || "unknown"}). If a field is not visibly printed on the invoice, return "" for strings or 0 for numbers.
 
-Rules:
-1. If the invoice is issued by a vendor/supplier to the company, set documentType="purchase_bill".
-2. If the invoice is issued to a customer by the company, set documentType="sales_bill".
-3. Normalize all dates to YYYY-MM-DD.
-4. Set taxType to "gst" if GSTIN or CGST/SGST/IGST is present, else "non_gst".
-5. Ensure arithmetic is accurate: Subtotal + GST = Total.
-6. Provide an accurate confidenceScore between 0.8 and 1.0.`,
+Extraction rules:
+1. Extract the exact printed vendor/seller invoiceNumber (e.g., "RI/2026-27/369").
+2. Extract invoiceDate normalized to YYYY-MM-DD (e.g., "24-12-2026" -> "2026-12-24").
+3. Look for payment terms (e.g., "PAYMENT - 30 DAYS" -> paymentTermsDays: 30; "15 DAYS" -> 15; else 0).
+4. Extract vendor/supplier details carefully: vendorName, vendorGstin (15-char), vendorStateCode (first 2 digits of GSTIN or state code box e.g. "26"), vendorCity, vendorAddress, vendorPhone, vendorBankAccount, vendorIfsc.
+5. Extract buyerGstin (15-char) and buyerStateCode (first 2 digits).
+6. Extract ALL line items in the table in exact order: description, hsnSac, packetsCount (No. of Pkts/Bundles/Rolls if shown), qty (exact decimal weight/quantity billed), unit (e.g. "kg", "pcs", "rolls", "bundles"), rate, amount.
+7. Extract exact summary amounts: taxableValue, cgstAmount, sgstAmount, igstAmount, roundOff (can be negative or positive), grandTotal.
+8. Set isGstBill = true if vendorGstin or buyerGstin is present OR any of cgstAmount/sgstAmount/igstAmount > 0. Otherwise false.
+9. Never merge or skip rows — include every line item row from the invoice table.`,
       });
 
-      const response = await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents: { parts },
-        config: {
-          systemInstruction: `You are a high-precision invoice extraction engine for Indian manufacturing & packaging ERP systems. Extract structured JSON strictly matching the schema.`,
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              documentType: { type: Type.STRING, description: "'sales_bill' or 'purchase_bill'" },
-              billNumber: { type: Type.STRING, description: "Invoice or Bill number" },
-              masterRefNo: { type: Type.STRING, description: "Reference / order number" },
-              date: { type: Type.STRING, description: "Bill date YYYY-MM-DD" },
-              dueDate: { type: Type.STRING, description: "Payment due date YYYY-MM-DD" },
-              taxType: { type: Type.STRING, description: "'gst' or 'non_gst'" },
-              cgstAmount: { type: Type.NUMBER, description: "CGST tax amount in INR" },
-              sgstAmount: { type: Type.NUMBER, description: "SGST tax amount in INR" },
-              igstAmount: { type: Type.NUMBER, description: "IGST tax amount in INR" },
-
-              customerName: { type: Type.STRING },
-              customerGstin: { type: Type.STRING },
-              customerCity: { type: Type.STRING },
-              customerAddress: { type: Type.STRING },
-              customerPhone: { type: Type.STRING },
-
-              manufacturerName: { type: Type.STRING },
-              manufacturerGstin: { type: Type.STRING },
-              manufacturerCity: { type: Type.STRING },
-              manufacturerAddress: { type: Type.STRING },
-              manufacturerPhone: { type: Type.STRING },
-
-              transportName: { type: Type.STRING },
-              lrNumber: { type: Type.STRING },
-              dispatchDate: { type: Type.STRING },
-              vehicleNumber: { type: Type.STRING },
-
-              stereoDyeCost: { type: Type.NUMBER },
-              stereoDyeSale: { type: Type.NUMBER },
-              dyeCode: { type: Type.STRING },
-
+      const genConfig = {
+        systemInstruction:
+          "You are a precision Indian GST/Non-GST invoice OCR engine. Return ONLY strict valid JSON matching the requested schema. Never invent placeholder text, company names, cities, or numbers.",
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            documentType: { type: Type.STRING, description: "'purchase_bill' or 'sales_bill'" },
+            invoiceNumber: { type: Type.STRING, description: "Exact vendor/invoice bill number e.g. RI/2026-27/369" },
+            invoiceDate: { type: Type.STRING, description: "Invoice date in YYYY-MM-DD" },
+            paymentTermsDays: { type: Type.NUMBER, description: "Number of credit/payment days if printed, else 0" },
+            vendorName: { type: Type.STRING },
+            vendorGstin: { type: Type.STRING },
+            vendorStateCode: { type: Type.STRING },
+            vendorCity: { type: Type.STRING },
+            vendorAddress: { type: Type.STRING },
+            vendorPhone: { type: Type.STRING },
+            vendorBankAccount: { type: Type.STRING },
+            vendorIfsc: { type: Type.STRING },
+            buyerName: { type: Type.STRING },
+            buyerGstin: { type: Type.STRING },
+            buyerStateCode: { type: Type.STRING },
+            transportName: { type: Type.STRING },
+            lrNumber: { type: Type.STRING },
+            vehicleNumber: { type: Type.STRING },
+            lineItems: {
+              type: Type.ARRAY,
               items: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    description: { type: Type.STRING },
-                    bagSize: { type: Type.STRING },
-                    micronGauge: { type: Type.STRING },
-                    materialType: { type: Type.STRING },
-                    buyUnit: { type: Type.STRING, description: "'kg' or 'pcs'" },
-                    sellUnit: { type: Type.STRING, description: "'kg' or 'pcs'" },
-                    buyQty: { type: Type.NUMBER },
-                    sellQty: { type: Type.NUMBER },
-                    conversionFactor: { type: Type.NUMBER },
-                    buyRate: { type: Type.NUMBER },
-                    buyAmount: { type: Type.NUMBER },
-                    sellRate: { type: Type.NUMBER },
-                    sellAmount: { type: Type.NUMBER },
-                    hsnCode: { type: Type.STRING },
-                  },
-                  required: ["description"],
+                type: Type.OBJECT,
+                properties: {
+                  description: { type: Type.STRING },
+                  hsnSac: { type: Type.STRING },
+                  packetsCount: { type: Type.NUMBER },
+                  qty: { type: Type.NUMBER },
+                  unit: { type: Type.STRING },
+                  rate: { type: Type.NUMBER },
+                  amount: { type: Type.NUMBER },
                 },
+                required: ["description"],
               },
-
-              subtotalSale: { type: Type.NUMBER },
-              gstAmountSale: { type: Type.NUMBER },
-              totalSaleAmount: { type: Type.NUMBER },
-
-              subtotalCost: { type: Type.NUMBER },
-              gstAmountCost: { type: Type.NUMBER },
-              totalCostAmount: { type: Type.NUMBER },
-
-              advancePaid: { type: Type.NUMBER },
-              paymentMode: { type: Type.STRING },
-              notes: { type: Type.STRING },
-              confidenceScore: { type: Type.NUMBER },
             },
-            required: ["documentType", "items"],
+            taxableValue: { type: Type.NUMBER },
+            cgstAmount: { type: Type.NUMBER },
+            sgstAmount: { type: Type.NUMBER },
+            igstAmount: { type: Type.NUMBER },
+            roundOff: { type: Type.NUMBER },
+            grandTotal: { type: Type.NUMBER },
+            isGstBill: { type: Type.BOOLEAN },
           },
+          required: ["lineItems", "isGstBill"],
         },
-      });
+      };
 
-      const extractedJsonText = response.text || "{}";
+      const candidateModels = ["gemini-2.5-flash", "gemini-3.5-flash-lite"];
+      let usedModel = candidateModels[0];
+      let response: any = null;
+      let lastErr: any = null;
+
+      for (const candidate of candidateModels) {
+        try {
+          usedModel = candidate;
+          response = await ai.models.generateContent({
+            model: candidate,
+            contents: { parts },
+            config: genConfig,
+          });
+          lastErr = null;
+          break;
+        } catch (err: any) {
+          lastErr = err;
+          const isModelUnavailable =
+            Number(err?.status) === 404 ||
+            /no longer available|not_found|not found/i.test(String(err?.message || ""));
+          if (!isModelUnavailable) {
+            throw err;
+          }
+        }
+      }
+
+      if (!response) {
+        throw lastErr || new Error("Gemini Vision OCR failed.");
+      }
+
+      const extractedJsonText = (response.text || "{}").trim();
       const parsedData = JSON.parse(extractedJsonText);
 
       return res.json({
         success: true,
-        bill: parsedData,
-        source: "gemini-4-hydrogen",
+        ocr: parsedData,
+        source: usedModel,
       });
     } catch (error: any) {
       console.error("Error in AI Bill Extractor API:", error);
-      try {
-        const { extractInvoiceFromText } = await import("./src/utils/billExtractorEngine.js");
-        const fallback = extractInvoiceFromText(
-          req.body.textContent || `Extracted Invoice from ${req.body.fileName || "Document"}`,
-          req.body.docTypeHint || "sales_bill",
-          req.body.fileName || "Invoice_Document"
-        );
-        return res.json({ success: true, bill: fallback, source: "local_rule_engine", warning: error.message });
-      } catch (fallbackError: any) {
-        return res.status(500).json({ success: false, error: error.message });
-      }
+      const status = Number(error?.status) || 500;
+      const msg = error?.message || "Gemini Vision OCR failed.";
+      return res.status(status >= 400 && status < 600 ? status : 500).json({
+        success: false,
+        code: "OCR_ERROR",
+        error: msg,
+      });
     }
   });
 

@@ -46,7 +46,7 @@ export function executeBackupDownload(appData: any, triggerType: '24h_auto' | 'm
   // Create full structured backup payload
   const backupPayload = {
     appName: 'Jainam ERP (JCA Services)',
-    version: '2.5.0',
+    version: '2.5.1',
     exportDate: timestampStr,
     backupType: triggerType === '24h_auto' ? 'Automated 24-Hour Snapshot' : 'Manual User Backup',
     bills: appData.bills || [],

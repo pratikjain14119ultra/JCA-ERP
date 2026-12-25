@@ -590,7 +590,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="px-3 py-2.5 border-t border-white/5 bg-[#182222] shrink-0">
           {!isCollapsed ? (
             <div className="flex items-center justify-between text-[11px] text-[#D8DCDD]/60">
-              <span className="font-mono tracking-tight">v2.5.0</span>
+              <span className="font-mono tracking-tight">v2.5.1</span>
               <div className="flex items-center gap-1">
                 <button
                   type="button"

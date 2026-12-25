@@ -2734,6 +2734,7 @@ export default function App() {
         initialDocTypeHint={autoExtractorDocType}
         initialFiles={smartImporterInitialFiles}
         goLiveDate={goLiveDate}
+        onOpenSettings={() => setIsBackupSettingsOpen(true)}
       />
 
       {/* On-Demand Reports Center (8 Enterprise Reports — PDF & Excel) */}

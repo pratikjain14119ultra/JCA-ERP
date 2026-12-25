@@ -88,7 +88,7 @@ export function createBackupSnapshot(dataPayload: any): BackupSnapshot {
   const snapshot: BackupSnapshot = {
     id: 'SNAP_' + Date.now(),
     timestamp: new Date().toISOString(),
-    version: '2.5.0',
+    version: '2.5.1',
     checksum: calculateChecksum(dataPayload),
     recordCounts: {
       bills: dataPayload.bills?.length || 0,

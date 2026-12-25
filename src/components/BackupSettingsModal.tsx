@@ -29,6 +29,8 @@ import {
   RefreshCw,
   History,
   Eye,
+  EyeOff,
+  KeyRound,
   HardDrive,
   Sparkles,
   Printer,
@@ -38,6 +40,7 @@ import {
   Search,
   ShieldAlert,
 } from 'lucide-react';
+import { getStoredGeminiApiKey, saveGeminiApiKey } from '../utils/billExtractorEngine';
 import { usePrintSettings } from '../hooks/usePrintSettings';
 import {
   getAutomatedOverdueRemindersEnabled,
@@ -91,7 +94,24 @@ export const BackupSettingsModal: React.FC<Props> = ({
     return new Date().toISOString().split('T')[0];
   });
   const [seqSavedSuccess, setSeqSavedSuccess] = useState(false);
+  const [geminiKeyInput, setGeminiKeyInput] = useState<string>(() => getStoredGeminiApiKey());
+  const [showGeminiKey, setShowGeminiKey] = useState(false);
+  const [geminiKeySaved, setGeminiKeySaved] = useState<'saved' | 'cleared' | null>(null);
   const [restoreLog, setRestoreLog] = useState<string | null>(null);
+
+  const handleSaveGeminiKey = (e: React.FormEvent) => {
+    e.preventDefault();
+    saveGeminiApiKey(geminiKeyInput);
+    setGeminiKeySaved(geminiKeyInput.trim() ? 'saved' : 'cleared');
+    setTimeout(() => setGeminiKeySaved(null), 3000);
+  };
+
+  const handleClearGeminiKey = () => {
+    setGeminiKeyInput('');
+    saveGeminiApiKey('');
+    setGeminiKeySaved('cleared');
+    setTimeout(() => setGeminiKeySaved(null), 3000);
+  };
 
   // Global Default Printer & Paper Size Settings
   const { defaultPaperSize, setDefaultPaperSize, thermalReceiptMode, setThermalReceiptMode } = usePrintSettings();
@@ -350,7 +370,7 @@ export const BackupSettingsModal: React.FC<Props> = ({
     const jsonStr = JSON.stringify(
       {
         appName: 'Jainam ERP (by JCA Services)',
-        version: '2.5.0',
+        version: '2.5.1',
         snapshotId: snap.id,
         exportDate: snap.timestamp,
         triggerReason: snap.triggerReason,
@@ -1083,6 +1103,79 @@ export const BackupSettingsModal: React.FC<Props> = ({
             {seqSavedSuccess && (
               <div className="text-emerald-700 font-bold flex items-center gap-1 text-xs">
                 <CheckCircle2 className="w-4 h-4" /> Sequence & Go-Live Date saved!
+              </div>
+            )}
+          </div>
+
+          {/* SECTION 1B: AI OCR Engine (Gemini Vision API Key) */}
+          <div className="bg-amber-50/60 border border-amber-200/90 p-4 rounded-xl space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-[#C87D4B]" />
+                  AI OCR Engine (Gemini API Key)
+                </h3>
+                <p className="text-slate-600 text-xs mt-0.5">
+                  Powers instant reading of PDF &amp; photo invoices using Gemini 2.5 Flash Vision. Stored locally in this browser/desktop app only.
+                </p>
+              </div>
+              <span
+                className={`px-2 py-0.5 text-[10px] font-bold rounded-full border shrink-0 ${
+                  getStoredGeminiApiKey()
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-amber-100 text-amber-800 border-amber-300'
+                }`}
+              >
+                {getStoredGeminiApiKey() ? 'Configured' : 'Not Set'}
+              </span>
+            </div>
+
+            <form onSubmit={handleSaveGeminiKey} className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
+              <div className="relative flex-1">
+                <input
+                  type={showGeminiKey ? 'text' : 'password'}
+                  value={geminiKeyInput}
+                  onChange={(e) => setGeminiKeyInput(e.target.value)}
+                  placeholder="AIza..."
+                  autoComplete="off"
+                  className="w-full pl-3 pr-10 py-2 bg-white border border-slate-200 rounded-xl font-mono text-xs text-slate-900 focus:outline-none focus:border-[#243333]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowGeminiKey((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  aria-label={showGeminiKey ? 'Hide API key' : 'Show API key'}
+                >
+                  {showGeminiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              <button
+                type="submit"
+                className="px-4 py-2 bg-[#1E2929] hover:bg-[#243333] text-white font-bold rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1.5 text-xs shrink-0"
+              >
+                <Save className="w-3.5 h-3.5 text-[#C87D4B]" />
+                <span>Save Key</span>
+              </button>
+              {geminiKeyInput && (
+                <button
+                  type="button"
+                  onClick={handleClearGeminiKey}
+                  className="px-3 py-2 bg-white border border-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-slate-600 font-bold rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1 text-xs shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Clear</span>
+                </button>
+              )}
+            </form>
+
+            {geminiKeySaved === 'saved' && (
+              <div className="text-emerald-700 font-bold flex items-center gap-1 text-xs">
+                <CheckCircle2 className="w-4 h-4" /> Gemini API Key saved locally for Smart Invoice OCR!
+              </div>
+            )}
+            {geminiKeySaved === 'cleared' && (
+              <div className="text-slate-600 font-semibold flex items-center gap-1 text-xs">
+                <AlertCircle className="w-4 h-4" /> Saved Gemini API Key removed.
               </div>
             )}
           </div>

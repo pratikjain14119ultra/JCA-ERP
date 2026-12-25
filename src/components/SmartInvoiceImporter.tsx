@@ -17,6 +17,17 @@ import {
 } from '../utils/DocumentBatchManager';
 import { calculateNextBillNumbers, formatCurrency } from '../utils/formatters';
 import { getStoredGoLiveDate, isDateBeforeGoLive, formatIsoToDDMMYYYY } from '../utils/goLiveUtils';
+import {
+  COMPANY_STATE_CODE,
+  INDIAN_STATE_CODES,
+  MISSING_OCR_KEY_MESSAGE,
+  computeDueDateFromTerms,
+  detectGstTaxMode,
+  findMatchingParty,
+  getStoredGeminiApiKey,
+  isValidGstin,
+  normalizePartyName,
+} from '../utils/billExtractorEngine';
 import { notifyChangesSaved } from './ChangesSavedToast';
 import {
   X,
@@ -33,12 +44,14 @@ import {
   FileText,
   Table,
   Plus,
+  Trash2,
   Search,
   Lock,
   ShieldCheck,
   RefreshCw,
   UserPlus,
   Layers,
+  KeyRound,
 } from 'lucide-react';
 
 export interface SmartInvoiceImporterProps {
@@ -52,10 +65,42 @@ export interface SmartInvoiceImporterProps {
   initialDocTypeHint?: 'sales_bill' | 'purchase_bill';
   initialFiles?: File[];
   goLiveDate?: string;
+  onOpenSettings?: () => void;
 }
 
-type QuantityUnitOption = 'kg' | 'pcs' | 'rolls' | 'bundles';
 type BagMaterialOption = 'HM' | 'LDPE' | 'BOPP' | 'Poly' | '2L-Pouch';
+
+interface EditableLineItem {
+  id: string;
+  description: string;
+  hsnSac: string;
+  packetsCount: string;
+  qty: number;
+  unit: string;
+  rate: number;
+  amount: number;
+  bagSize?: string;
+  micronGauge?: string;
+  materialType?: string;
+  conversionFactor?: number;
+}
+
+function round2(n: number): number {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function createEmptyLineRow(): EditableLineItem {
+  return {
+    id: `row_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    description: '',
+    hsnSac: '',
+    packetsCount: '',
+    qty: 0,
+    unit: 'KG',
+    rate: 0,
+    amount: 0,
+  };
+}
 
 /**
  * Duplicate Invoice Firewall Fingerprint:
@@ -80,36 +125,61 @@ export function computeInvoiceDuplicateHash(
   return `INVH-${(hash >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
 }
 
-function isValidIndianGstin(val?: string): boolean {
-  if (!val) return false;
-  return /\b\d{2}[A-Z]{5}\d{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}\b/i.test(val.trim());
-}
-
 function detectGstStatus(extracted?: ExtractedBillData): {
   isGst: boolean;
   reason: string;
 } {
   if (!extracted) return { isGst: true, reason: 'Default Regular GST' };
+
   const gstinPresent =
-    isValidIndianGstin(extracted.customerGstin) || isValidIndianGstin(extracted.manufacturerGstin);
-  const extAny = extracted as any;
+    isValidGstin(extracted.customerGstin) ||
+    isValidGstin(extracted.manufacturerGstin) ||
+    isValidGstin(extracted.buyerGstin);
+
   const taxSum =
     Number(extracted.gstAmountSale || 0) +
     Number(extracted.gstAmountCost || 0) +
-    Number(extAny.cgstAmount || 0) +
-    Number(extAny.sgstAmount || 0) +
-    Number(extAny.igstAmount || 0);
+    Number(extracted.cgstAmount || 0) +
+    Number(extracted.sgstAmount || 0) +
+    Number(extracted.igstAmount || 0);
 
+  if (extracted.isGstBill === true) {
+    return {
+      isGst: true,
+      reason: gstinPresent ? 'GSTIN detected' : taxSum > 0 ? 'GST tax detected' : 'Tax invoice detected',
+    };
+  }
   if (gstinPresent || taxSum > 0 || extracted.taxType === 'gst') {
     return {
       isGst: true,
       reason: gstinPresent ? 'GSTIN detected' : 'CGST/SGST/IGST detected',
     };
   }
+  if (extracted.isGstBill === false) {
+    return {
+      isGst: false,
+      reason: 'Zero tax / Non-GST estimate',
+    };
+  }
+  // If OCR key was missing / blank extraction, default safely to Series 1 GST for manual review
+  if (extracted.ocrKeyMissing || extracted.extractionEngine === 'manual') {
+    return {
+      isGst: true,
+      reason: 'Manual entry (choose series)',
+    };
+  }
   return {
     isGst: false,
-    reason: 'Zero tax / Cash estimate detected',
+    reason: 'Zero tax / Non-GST estimate',
   };
+}
+
+function mapUnitLabelToErpUnit(unit?: string): UnitType {
+  const u = (unit || '').toLowerCase();
+  if (u.includes('pc') || u.includes('nos') || u.includes('bag') || u.includes('pkt') || u.includes('unit')) {
+    return 'pcs';
+  }
+  return 'kg';
 }
 
 export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
@@ -123,6 +193,7 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
   initialDocTypeHint = 'purchase_bill',
   initialFiles,
   goLiveDate,
+  onOpenSettings,
 }) => {
   const effectiveGoLiveDate = goLiveDate || getStoredGoLiveDate();
   const [queue, setQueue] = useState<DocumentQueueItem[]>([]);
@@ -139,55 +210,61 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
   const [zoom, setZoom] = useState<number>(100);
   const [rotation, setRotation] = useState<number>(0);
 
-  // Active Document Editable Form State
+  // OCR Status Feedback
+  const [ocrKeyMissing, setOcrKeyMissing] = useState<boolean>(false);
+  const [ocrError, setOcrError] = useState<string>('');
+  const [extractionEngineLabel, setExtractionEngineLabel] = useState<string>('');
+
+  // Active Document Editable Form State (initialized clean/blank — zero fake defaults)
   const [docType, setDocType] = useState<'sales_bill' | 'purchase_bill'>(initialDocTypeHint);
   const [ledgerTier, setLedgerTier] = useState<'gst' | 'non_gst'>('gst');
-  const [autoSortReason, setAutoSortReason] = useState<string>('');
+  const [detectedReason, setDetectedReason] = useState<string>('');
   const [billNumber, setBillNumber] = useState<string>('');
-  const [billDate, setBillDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
-  const [isHistorical, setIsHistorical] = useState<boolean>(() =>
-    isDateBeforeGoLive(new Date().toISOString().split('T')[0], effectiveGoLiveDate)
-  );
-  const [dueDate, setDueDate] = useState<string>(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 15);
-    return d.toISOString().split('T')[0];
-  });
+  const [billDate, setBillDate] = useState<string>('');
+  const [paymentTermsDays, setPaymentTermsDays] = useState<string>('');
+  const [isHistorical, setIsHistorical] = useState<boolean>(false);
+  const [dueDate, setDueDate] = useState<string>('');
 
   // Party Fields
   const [selectedPartyId, setSelectedPartyId] = useState<string>('');
+  const [partyMatchType, setPartyMatchType] = useState<'gstin' | 'name' | 'none'>('none');
   const [partyNameInput, setPartyNameInput] = useState<string>('');
   const [partyGstinInput, setPartyGstinInput] = useState<string>('');
+  const [partyStateCodeInput, setPartyStateCodeInput] = useState<string>('');
   const [partyAddressInput, setPartyAddressInput] = useState<string>('');
   const [partyCityInput, setPartyCityInput] = useState<string>('');
   const [partyPhoneInput, setPartyPhoneInput] = useState<string>('');
+  const [partyBankAccountInput, setPartyBankAccountInput] = useState<string>('');
+  const [partyIfscInput, setPartyIfscInput] = useState<string>('');
   const [isPartyDropdownOpen, setIsPartyDropdownOpen] = useState<boolean>(false);
-  // Optional Purchase-to-Sale Order Link (maps factory purchase bill cost onto an existing customer sales bill)
+
+  // Optional Purchase-to-Sale Order Link
   const [linkedSalesBillId, setLinkedSalesBillId] = useState<string>('');
 
-  // Unit & Packaging Specs
-  const [unitOption, setUnitOption] = useState<QuantityUnitOption>('kg');
-  const [conversionFactor, setConversionFactor] = useState<number>(20);
-  const [itemDescription, setItemDescription] = useState<string>('HM-HDPE Packaging Bags');
-  const [specWidth, setSpecWidth] = useState<string>('16');
-  const [specHeight, setSpecHeight] = useState<string>('24');
-  const [specMicron, setSpecMicron] = useState<string>('235');
+  // Multi-Row Line Items
+  const [lineItems, setLineItems] = useState<EditableLineItem[]>([createEmptyLineRow()]);
+
+  // Optional Packaging Specs (for bag dimensions)
   const [bagMaterial, setBagMaterial] = useState<BagMaterialOption>('HM');
+  const [specWidth, setSpecWidth] = useState<string>('');
+  const [specHeight, setSpecHeight] = useState<string>('');
+  const [specMicron, setSpecMicron] = useState<string>('');
 
   // Financials
-  const [quantity, setQuantity] = useState<number>(100);
-  const [rate, setRate] = useState<number>(165);
   const [stereoDyeCharge, setStereoDyeCharge] = useState<number>(0);
-  const [taxableValue, setTaxableValue] = useState<number>(16500);
+  const [taxableValue, setTaxableValue] = useState<number>(0);
   const [gstMode, setGstMode] = useState<'intra' | 'inter'>('intra');
-  const [cgstAmount, setCgstAmount] = useState<number>(1485);
-  const [sgstAmount, setSgstAmount] = useState<number>(1485);
+  const [cgstAmount, setCgstAmount] = useState<number>(0);
+  const [sgstAmount, setSgstAmount] = useState<number>(0);
   const [igstAmount, setIgstAmount] = useState<number>(0);
+  const [roundOff, setRoundOff] = useState<number>(0);
   const [overrideDuplicate, setOverrideDuplicate] = useState<boolean>(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const queueRef = useRef<DocumentQueueItem[]>(queue);
   queueRef.current = queue;
+
+  const hasStoredGeminiKey = Boolean(getStoredGeminiApiKey());
 
   const allParties = useMemo(
     () => [...existingParties, ...sessionAddedParties],
@@ -203,14 +280,20 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
   const duplicateIndex = useMemo(() => {
     const map = new Map<string, Bill>();
     allBills.forEach((b) => {
-      const partyLabel = b.customerName && b.customerName !== 'Self / Warehouse Stock'
-        ? b.customerName
-        : b.manufacturerName;
+      const partyLabel =
+        b.customerName && b.customerName !== 'Self / Warehouse Stock'
+          ? b.customerName
+          : b.manufacturerName;
       const amt = b.totalSaleAmount > 0 ? b.totalSaleAmount : b.totalCostAmount;
       const h1 = computeInvoiceDuplicateHash(partyLabel, b.billNumber, b.date, amt);
       map.set(h1, b);
       if (b.manufacturerName && b.manufacturerName !== partyLabel) {
-        const h2 = computeInvoiceDuplicateHash(b.manufacturerName, b.billNumber, b.date, b.totalCostAmount || amt);
+        const h2 = computeInvoiceDuplicateHash(
+          b.manufacturerName,
+          b.billNumber,
+          b.date,
+          b.totalCostAmount || amt
+        );
         map.set(h2, b);
       }
     });
@@ -218,7 +301,6 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
   }, [allBills]);
 
   const nextNumbers = useMemo(() => calculateNextBillNumbers(allBills), [allBills]);
-
   const activeItem = queue[currentIndex];
 
   // Sync docType when modal opens with a hint
@@ -243,6 +325,8 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
       setCurrentIndex(0);
       setSessionSavedBills([]);
       setSessionAddedParties([]);
+      setOcrKeyMissing(false);
+      setOcrError('');
     }
   }, [isOpen]);
 
@@ -277,6 +361,29 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
     };
   }, [isOpen, currentIndex, queue.length]);
 
+  const applyTaxCalculation = (
+    sub: number,
+    tier: 'gst' | 'non_gst',
+    mode: 'intra' | 'inter'
+  ) => {
+    const cleanSub = round2(sub);
+    setTaxableValue(cleanSub);
+    if (tier === 'non_gst') {
+      setCgstAmount(0);
+      setSgstAmount(0);
+      setIgstAmount(0);
+    } else if (mode === 'inter') {
+      setCgstAmount(0);
+      setSgstAmount(0);
+      setIgstAmount(round2(cleanSub * 0.18));
+    } else {
+      const half = round2(cleanSub * 0.09);
+      setCgstAmount(half);
+      setSgstAmount(half);
+      setIgstAmount(0);
+    }
+  };
+
   // Hydrate editable form whenever activeItem extraction finishes or currentIndex changes
   useEffect(() => {
     if (!activeItem) return;
@@ -286,36 +393,95 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
     setLinkedSalesBillId('');
 
     const ext = activeItem.extractedData;
-    if (!ext) return;
+    if (!ext) {
+      // Clear previous invoice fields while next item extracts
+      setOcrKeyMissing(false);
+      setOcrError('');
+      setExtractionEngineLabel('');
+      setBillNumber('');
+      setBillDate('');
+      setPaymentTermsDays('');
+      setDueDate('');
+      setIsHistorical(false);
+      setSelectedPartyId('');
+      setPartyMatchType('none');
+      setPartyNameInput('');
+      setPartyGstinInput('');
+      setPartyStateCodeInput('');
+      setPartyAddressInput('');
+      setPartyCityInput('');
+      setPartyPhoneInput('');
+      setPartyBankAccountInput('');
+      setPartyIfscInput('');
+      setLineItems([createEmptyLineRow()]);
+      setSpecWidth('');
+      setSpecHeight('');
+      setSpecMicron('');
+      setStereoDyeCharge(0);
+      setTaxableValue(0);
+      setCgstAmount(0);
+      setSgstAmount(0);
+      setIgstAmount(0);
+      setRoundOff(0);
+      return;
+    }
+
+    setOcrKeyMissing(Boolean(ext.ocrKeyMissing));
+    setOcrError(ext.ocrError && !ext.ocrKeyMissing ? ext.ocrError : '');
+    setExtractionEngineLabel(ext.extractionEngine || '');
 
     const detectedType = ext.documentType || docType;
     setDocType(detectedType);
 
     const gstCheck = detectGstStatus(ext);
     setLedgerTier(gstCheck.isGst ? 'gst' : 'non_gst');
-    setAutoSortReason(gstCheck.reason);
+    setDetectedReason(gstCheck.reason);
 
-    setBillNumber(
-      ext.billNumber || (gstCheck.isGst ? nextNumbers.gstBillNo : nextNumbers.nonGstBillNo)
-    );
-    setBillDate(ext.date || new Date().toISOString().split('T')[0]);
-    if (ext.dueDate) {
-      setDueDate(ext.dueDate);
+    // Purchase Bills ALWAYS preserve the exact vendor invoice number — never overwrite with JP-2627-XXX
+    if (detectedType === 'purchase_bill') {
+      setBillNumber(ext.billNumber || '');
     } else {
-      const d = new Date(ext.date || Date.now());
-      d.setDate(d.getDate() + 15);
-      setDueDate(isNaN(d.getTime()) ? new Date().toISOString().split('T')[0] : d.toISOString().split('T')[0]);
+      setBillNumber(
+        ext.billNumber || (gstCheck.isGst ? nextNumbers.gstBillNo : nextNumbers.nonGstBillNo)
+      );
     }
 
-    // Party binding
+    const parsedDate = ext.date || '';
+    setBillDate(parsedDate);
+
+    const termsNum =
+      typeof ext.paymentTermsDays === 'number' && ext.paymentTermsDays > 0
+        ? ext.paymentTermsDays
+        : undefined;
+    setPaymentTermsDays(termsNum ? String(termsNum) : '');
+
+    if (ext.dueDate) {
+      setDueDate(ext.dueDate);
+    } else if (parsedDate && termsNum) {
+      setDueDate(computeDueDateFromTerms(parsedDate, termsNum));
+    } else {
+      setDueDate('');
+    }
+
+    // Party binding (GSTIN-first match, then normalized name fallback)
     const extractedName =
       detectedType === 'purchase_bill'
         ? ext.manufacturerName || ext.customerName || ''
         : ext.customerName || ext.manufacturerName || '';
-    const extractedGstin =
+    const extractedGstin = (
       detectedType === 'purchase_bill'
         ? ext.manufacturerGstin || ext.customerGstin || ''
-        : ext.customerGstin || ext.manufacturerGstin || '';
+        : ext.customerGstin || ext.manufacturerGstin || ''
+    )
+      .trim()
+      .toUpperCase();
+    const extractedStateCode = (
+      detectedType === 'purchase_bill'
+        ? ext.manufacturerStateCode || ext.customerStateCode || ''
+        : ext.customerStateCode || ext.manufacturerStateCode || ''
+    )
+      .trim()
+      .slice(0, 2);
     const extractedCity =
       detectedType === 'purchase_bill'
         ? ext.manufacturerCity || ext.customerCity || ''
@@ -324,47 +490,94 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
       detectedType === 'purchase_bill'
         ? ext.manufacturerPhone || ext.customerPhone || ''
         : ext.customerPhone || ext.manufacturerPhone || '';
-
     const extractedAddress =
       detectedType === 'purchase_bill'
-        ? (ext as any).manufacturerAddress || ext.customerAddress || ''
-        : ext.customerAddress || (ext as any).manufacturerAddress || '';
+        ? ext.manufacturerAddress || ext.customerAddress || ''
+        : ext.customerAddress || ext.manufacturerAddress || '';
+    const extractedBankAccount = (ext.vendorBankAccount || '').trim();
+    const extractedIfsc = (ext.vendorIfsc || '').trim().toUpperCase();
 
-    const matched = allParties.find(
-      (p) =>
-        (extractedGstin && p.gstin && p.gstin.toUpperCase() === extractedGstin.toUpperCase()) ||
-        (extractedName && p.name.toLowerCase() === extractedName.toLowerCase()) ||
-        (extractedName &&
-          extractedName.length > 3 &&
-          p.name.toLowerCase().includes(extractedName.toLowerCase()))
+    const { party: matched, matchType } = findMatchingParty(
+      allParties,
+      extractedGstin,
+      extractedName,
+      detectedType === 'purchase_bill' ? 'manufacturer' : 'customer'
     );
 
+    const effectiveGstin = matched?.gstin || extractedGstin;
+    const effectiveStateCode =
+      extractedStateCode ||
+      matched?.stateCode ||
+      (effectiveGstin.length >= 2 && /^\d{2}/.test(effectiveGstin)
+        ? effectiveGstin.slice(0, 2)
+        : '');
+
     setSelectedPartyId(matched?.id || '');
+    setPartyMatchType(matchType);
     setPartyNameInput(matched?.name || extractedName);
-    setPartyGstinInput(matched?.gstin || extractedGstin);
+    setPartyGstinInput(effectiveGstin);
+    setPartyStateCodeInput(effectiveStateCode);
     setPartyAddressInput(matched?.address || extractedAddress);
     setPartyCityInput(matched?.city || extractedCity);
     setPartyPhoneInput(matched?.phone || extractedPhone);
+    setPartyBankAccountInput(extractedBankAccount || matched?.bankAccount || '');
+    setPartyIfscInput(extractedIfsc || matched?.ifscCode || '');
 
-    // Line item & specs
-    const first = ext.items?.[0];
-    if (first) {
-      setItemDescription(first.description || 'Packaging Material');
-      const qtyVal = detectedType === 'purchase_bill' ? first.buyQty || first.sellQty || 1 : first.sellQty || first.buyQty || 1;
-      const rateVal = detectedType === 'purchase_bill' ? first.buyRate || first.sellRate || 0 : first.sellRate || first.buyRate || 0;
-      setQuantity(qtyVal);
-      setRate(rateVal);
-      setUnitOption(first.sellUnit === 'pcs' ? 'pcs' : 'kg');
-      setConversionFactor(first.conversionFactor || 20);
+    // Populate ALL line items returned by OCR / parser (zero fake defaults)
+    const rawItems = ext.items || [];
+    if (rawItems.length > 0) {
+      const mappedRows: EditableLineItem[] = rawItems.map((it, idx) => {
+        const qtyVal =
+          typeof it.qty === 'number'
+            ? it.qty
+            : detectedType === 'purchase_bill'
+            ? Number(it.buyQty ?? it.sellQty ?? 0)
+            : Number(it.sellQty ?? it.buyQty ?? 0);
+        const rateVal =
+          typeof it.rate === 'number'
+            ? it.rate
+            : detectedType === 'purchase_bill'
+            ? Number(it.buyRate ?? it.sellRate ?? 0)
+            : Number(it.sellRate ?? it.buyRate ?? 0);
+        const amtVal =
+          typeof it.amount === 'number' && it.amount > 0
+            ? round2(it.amount)
+            : Number(
+                detectedType === 'purchase_bill'
+                  ? it.buyAmount || it.sellAmount || 0
+                  : it.sellAmount || it.buyAmount || 0
+              ) || round2(qtyVal * rateVal);
 
+        return {
+          id: `row_${Date.now()}_${idx}`,
+          description: it.description || '',
+          hsnSac: it.hsnSac || '',
+          packetsCount: it.packetsCount ? String(it.packetsCount) : '',
+          qty: round2(qtyVal),
+          unit: (it.unit || (it.sellUnit === 'pcs' ? 'NOS' : 'KG')).toUpperCase(),
+          rate: round2(rateVal),
+          amount: round2(amtVal),
+          bagSize: it.bagSize,
+          micronGauge: it.micronGauge,
+          materialType: it.materialType,
+          conversionFactor: it.conversionFactor,
+        };
+      });
+      setLineItems(mappedRows);
+
+      const first = rawItems[0];
       if (first.bagSize && first.bagSize.toLowerCase().includes('x')) {
         const parts = first.bagSize.toLowerCase().split('x');
-        setSpecWidth(parts[0] || '16');
-        setSpecHeight(parts[1] || '24');
+        setSpecWidth(parts[0] || '');
+        setSpecHeight(parts[1] || '');
+      } else {
+        setSpecWidth('');
+        setSpecHeight('');
       }
       if (first.micronGauge) {
-        const digits = first.micronGauge.replace(/[^\d.]/g, '');
-        if (digits) setSpecMicron(digits);
+        setSpecMicron(first.micronGauge.replace(/[^\d.]/g, ''));
+      } else {
+        setSpecMicron('');
       }
       if (first.materialType) {
         const m = first.materialType.toUpperCase();
@@ -374,23 +587,58 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
         else if (m.includes('POLY')) setBagMaterial('Poly');
         else setBagMaterial('HM');
       }
+    } else {
+      setLineItems([createEmptyLineRow()]);
+      setSpecWidth('');
+      setSpecHeight('');
+      setSpecMicron('');
     }
 
-    const dye = Number(detectedType === 'purchase_bill' ? ext.stereoDyeCost || 0 : ext.stereoDyeSale || 0);
+    const dye = round2(
+      Number(detectedType === 'purchase_bill' ? ext.stereoDyeCost || 0 : ext.stereoDyeSale || 0)
+    );
     setStereoDyeCharge(dye);
 
-    const sub =
-      Number(detectedType === 'purchase_bill' ? ext.subtotalCost || ext.subtotalSale || 0 : ext.subtotalSale || ext.subtotalCost || 0) ||
-      Math.round((first?.sellQty || 100) * (first?.sellRate || 150));
-    setTaxableValue(sub);
+    const rowsSum = rawItems.reduce((sum, it) => {
+      const a =
+        typeof it.amount === 'number' && it.amount > 0
+          ? it.amount
+          : Number(
+              detectedType === 'purchase_bill'
+                ? it.buyAmount || it.sellAmount || 0
+                : it.sellAmount || it.buyAmount || 0
+            );
+      return sum + a;
+    }, 0);
 
-    const extAny = ext as any;
-    const rawCgst = Number(extAny.cgstAmount || 0);
-    const rawSgst = Number(extAny.sgstAmount || 0);
-    const rawIgst = Number(extAny.igstAmount || 0);
-    const rawGst = Number(detectedType === 'purchase_bill' ? ext.gstAmountCost || ext.gstAmountSale || 0 : ext.gstAmountSale || ext.gstAmountCost || 0);
+    const extractedTaxable = round2(
+      Number(
+        ext.taxableValue ??
+          (detectedType === 'purchase_bill'
+            ? ext.subtotalCost || ext.subtotalSale || 0
+            : ext.subtotalSale || ext.subtotalCost || 0)
+      ) || rowsSum
+    );
+    setTaxableValue(extractedTaxable);
+
+    const rawCgst = round2(Number(ext.cgstAmount || 0));
+    const rawSgst = round2(Number(ext.sgstAmount || 0));
+    const rawIgst = round2(Number(ext.igstAmount || 0));
+    const rawGst = round2(
+      Number(
+        detectedType === 'purchase_bill'
+          ? ext.gstAmountCost || ext.gstAmountSale || 0
+          : ext.gstAmountSale || ext.gstAmountCost || 0
+      )
+    );
+    const rawRoundOff = round2(Number(ext.roundOff || 0));
+    setRoundOff(rawRoundOff);
+
+    // Auto-detect IGST vs CGST+SGST using vendor state code vs Gujarat (24)
+    const stateBasedMode = detectGstTaxMode(effectiveGstin, effectiveStateCode, COMPANY_STATE_CODE);
 
     if (!gstCheck.isGst) {
+      setGstMode(stateBasedMode);
       setCgstAmount(0);
       setSgstAmount(0);
       setIgstAmount(0);
@@ -398,46 +646,145 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
       setGstMode('inter');
       setCgstAmount(0);
       setSgstAmount(0);
-      setIgstAmount(Math.round(rawIgst));
+      setIgstAmount(rawIgst);
     } else if (rawCgst > 0 || rawSgst > 0) {
       setGstMode('intra');
-      setCgstAmount(Math.round(rawCgst));
-      setSgstAmount(Math.round(rawSgst));
+      setCgstAmount(rawCgst);
+      setSgstAmount(rawSgst);
       setIgstAmount(0);
+    } else if (rawGst > 0) {
+      setGstMode(stateBasedMode);
+      if (stateBasedMode === 'inter') {
+        setCgstAmount(0);
+        setSgstAmount(0);
+        setIgstAmount(rawGst);
+      } else {
+        const half = round2(rawGst / 2);
+        setCgstAmount(half);
+        setSgstAmount(round2(rawGst - half));
+        setIgstAmount(0);
+      }
+    } else if (extractedTaxable > 0) {
+      setGstMode(stateBasedMode);
+      if (stateBasedMode === 'inter') {
+        setCgstAmount(0);
+        setSgstAmount(0);
+        setIgstAmount(round2(extractedTaxable * 0.18));
+      } else {
+        const half = round2(extractedTaxable * 0.09);
+        setCgstAmount(half);
+        setSgstAmount(half);
+        setIgstAmount(0);
+      }
     } else {
-      const gstAmt = rawGst > 0 ? Math.round(rawGst) : Math.round(sub * 0.18);
-      setGstMode('intra');
-      setCgstAmount(Math.round(gstAmt / 2));
-      setSgstAmount(gstAmt - Math.round(gstAmt / 2));
+      setGstMode(stateBasedMode);
+      setCgstAmount(0);
+      setSgstAmount(0);
       setIgstAmount(0);
     }
 
     // Auto-pre-check Historical Record toggle when invoice date is strictly before Go-Live Date
-    setIsHistorical(isDateBeforeGoLive(ext.date || '', effectiveGoLiveDate));
+    setIsHistorical(Boolean(parsedDate) && isDateBeforeGoLive(parsedDate, effectiveGoLiveDate));
   }, [activeItem?.id, activeItem?.extractedData, effectiveGoLiveDate]);
 
-  // Recalculate taxes cleanly when user changes Taxable Value, Ledger Tier, or GST Mode
-  const recalcFromQtyRate = (nextQty: number, nextRate: number, nextDye: number, tier: 'gst' | 'non_gst', mode: 'intra' | 'inter') => {
-    const sub = Math.round(nextQty * nextRate + nextDye);
-    setTaxableValue(sub);
-    if (tier === 'non_gst') {
-      setCgstAmount(0);
-      setSgstAmount(0);
-      setIgstAmount(0);
-    } else if (mode === 'inter') {
-      setCgstAmount(0);
-      setSgstAmount(0);
-      setIgstAmount(Math.round(sub * 0.18));
-    } else {
-      const half = Math.round(sub * 0.09);
-      setCgstAmount(half);
-      setSgstAmount(half);
-      setIgstAmount(0);
+  // Keep dynamic status label consistent with active ledgerTier (never show contradictory text)
+  const displaySeriesReason = useMemo(() => {
+    if (ledgerTier === 'gst') {
+      if (detectedReason && /zero tax|non-gst|cash estimate/i.test(detectedReason)) {
+        return isValidGstin(partyGstinInput)
+          ? 'GSTIN verified'
+          : 'Series 1 · GST selected';
+      }
+      if (isValidGstin(partyGstinInput)) return 'GSTIN detected';
+      return detectedReason || 'Regular GST Ledger';
     }
+    if (detectedReason && /gstin|cgst|sgst|igst|tax invoice/i.test(detectedReason)) {
+      return 'Routed manually to Vault';
+    }
+    return detectedReason || 'Non-GST / Cash Vault';
+  }, [ledgerTier, detectedReason, partyGstinInput]);
+
+  // Live party match indicator when user edits Name or GSTIN
+  const livePartyMatch = useMemo(() => {
+    if (selectedPartyId) {
+      const p = allParties.find((pt) => pt.id === selectedPartyId);
+      if (p) return { party: p, matchType: partyMatchType === 'none' ? 'name' : partyMatchType };
+    }
+    if (!partyNameInput.trim() && !partyGstinInput.trim()) {
+      return { party: null, matchType: 'none' as const };
+    }
+    return findMatchingParty(
+      allParties,
+      partyGstinInput,
+      partyNameInput,
+      docType === 'purchase_bill' ? 'manufacturer' : 'customer'
+    );
+  }, [selectedPartyId, partyMatchType, partyNameInput, partyGstinInput, allParties, docType]);
+
+  const effectiveStateCode = (
+    partyStateCodeInput ||
+    (partyGstinInput.length >= 2 && /^\d{2}/.test(partyGstinInput)
+      ? partyGstinInput.slice(0, 2)
+      : '')
+  ).trim();
+  const effectiveStateName = effectiveStateCode ? INDIAN_STATE_CODES[effectiveStateCode] || '' : '';
+
+  const totalGst = ledgerTier === 'gst' ? round2(cgstAmount + sgstAmount + igstAmount) : 0;
+  const grandTotal = round2(taxableValue + totalGst + roundOff);
+
+  // Recalculate totals from line items table
+  const recalcFromLineItems = (
+    rows: EditableLineItem[],
+    dye: number,
+    tier: 'gst' | 'non_gst',
+    mode: 'intra' | 'inter'
+  ) => {
+    const sub = round2(rows.reduce((sum, r) => sum + (Number(r.amount) || 0), 0) + (Number(dye) || 0));
+    applyTaxCalculation(sub, tier, mode);
   };
 
-  const totalGst = ledgerTier === 'gst' ? cgstAmount + sgstAmount + igstAmount : 0;
-  const grandTotal = taxableValue + totalGst;
+  const handleUpdateRow = (id: string, field: keyof EditableLineItem, rawVal: string) => {
+    setLineItems((prev) => {
+      const updated = prev.map((row) => {
+        if (row.id !== id) return row;
+        const next: EditableLineItem = { ...row };
+        if (field === 'qty') {
+          const q = Number(rawVal) || 0;
+          next.qty = q;
+          next.amount = round2(q * (next.rate || 0));
+        } else if (field === 'rate') {
+          const r = Number(rawVal) || 0;
+          next.rate = r;
+          next.amount = round2((next.qty || 0) * r);
+        } else if (field === 'amount') {
+          next.amount = Number(rawVal) || 0;
+        } else if (field === 'description') {
+          next.description = rawVal;
+        } else if (field === 'hsnSac') {
+          next.hsnSac = rawVal;
+        } else if (field === 'packetsCount') {
+          next.packetsCount = rawVal;
+        } else if (field === 'unit') {
+          next.unit = rawVal.toUpperCase();
+        }
+        return next;
+      });
+      recalcFromLineItems(updated, stereoDyeCharge, ledgerTier, gstMode);
+      return updated;
+    });
+  };
+
+  const handleAddRow = () => {
+    setLineItems((prev) => [...prev, createEmptyLineRow()]);
+  };
+
+  const handleDeleteRow = (id: string) => {
+    setLineItems((prev) => {
+      const filtered = prev.length > 1 ? prev.filter((r) => r.id !== id) : [createEmptyLineRow()];
+      recalcFromLineItems(filtered, stereoDyeCharge, ledgerTier, gstMode);
+      return filtered;
+    });
+  };
 
   // Duplicate Firewall check for active editable form
   const activeDuplicateMatch = useMemo(() => {
@@ -471,6 +818,17 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
     }
   };
 
+  const handleRescanActive = async () => {
+    if (!activeItem || isExtracting) return;
+    setIsExtracting(true);
+    try {
+      const updated = await extractSingleQueueItem(activeItem, allParties, existingCatalog, docType);
+      setQueue((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
+    } finally {
+      setIsExtracting(false);
+    }
+  };
+
   // Candidate Customer Sales Bills for Purchase-to-Sale Order Linking
   const linkableSalesBills = useMemo(() => {
     return allBills
@@ -483,32 +841,50 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
     [linkedSalesBillId, linkableSalesBills]
   );
 
-  // Helper: ensure party exists or auto-create (with Name, GSTIN, Address, City, Phone)
+  // Helper: ensure party exists (GSTIN-first match, then normalized name) or auto-create with bank details
   const ensurePartyRecord = (
     name: string,
     roleType: 'customer' | 'manufacturer',
     gstin: string,
+    stateCode: string,
     city: string,
     phone: string,
     taxPref: TaxType,
-    address: string = ''
+    address: string = '',
+    bankAccount: string = '',
+    ifscCode: string = '',
+    explicitSelectedId: string = ''
   ): Party => {
     const cleanName = name.trim() || (roleType === 'customer' ? 'Cash Customer' : 'Direct Manufacturer');
-    const existing = allParties.find(
-      (p) =>
-        (selectedPartyId && p.id === selectedPartyId) ||
-        p.name.toLowerCase() === cleanName.toLowerCase()
+    const cleanGstin = gstin.trim().toUpperCase();
+    const cleanState =
+      stateCode.trim().slice(0, 2) ||
+      (cleanGstin.length >= 2 && /^\d{2}/.test(cleanGstin) ? cleanGstin.slice(0, 2) : '');
+
+    if (explicitSelectedId) {
+      const byId = allParties.find((p) => p.id === explicitSelectedId);
+      if (byId) return byId;
+    }
+
+    const { party: matched } = findMatchingParty(allParties, cleanGstin, cleanName, roleType);
+    if (matched) return matched;
+
+    const existingExact = allParties.find(
+      (p) => normalizePartyName(p.name) === normalizePartyName(cleanName) && normalizePartyName(cleanName).length > 0
     );
-    if (existing) return existing;
+    if (existingExact) return existingExact;
 
     const newParty: Party = {
       id: `party_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       name: cleanName,
       type: roleType,
       phone: phone.trim(),
-      gstin: gstin.trim().toUpperCase(),
+      gstin: cleanGstin,
+      stateCode: cleanState || undefined,
       address: address.trim(),
       city: city.trim(),
+      bankAccount: bankAccount.trim() || undefined,
+      ifscCode: ifscCode.trim().toUpperCase() || undefined,
       preferredPaymentMode: taxPref === 'gst' ? 'bank_transfer' : 'cash',
       taxPreference: taxPref,
       openingBalance: 0,
@@ -527,13 +903,18 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
       partyNameInput,
       roleType,
       partyGstinInput,
+      effectiveStateCode,
       partyCityInput,
       partyPhoneInput,
       ledgerTier,
-      partyAddressInput
+      partyAddressInput,
+      partyBankAccountInput,
+      partyIfscInput,
+      ''
     );
     setSelectedPartyId(created.id);
-    notifyChangesSaved(`Party "${created.name}" created in ledger.`);
+    setPartyMatchType(isValidGstin(partyGstinInput) ? 'gstin' : 'name');
+    notifyChangesSaved(`Party "${created.name}" linked & saved to ledger.`);
   };
 
   const buildBillFromActiveForm = (seqBills: Bill[]): Bill => {
@@ -543,11 +924,23 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
       partyNameInput,
       partyRole,
       partyGstinInput,
+      effectiveStateCode,
       partyCityInput,
       partyPhoneInput,
       ledgerTier,
-      partyAddressInput
+      partyAddressInput,
+      partyBankAccountInput,
+      partyIfscInput,
+      selectedPartyId
     );
+
+    const safeBillDate = billDate || new Date().toISOString().split('T')[0];
+    const safeDueDate =
+      dueDate ||
+      computeDueDateFromTerms(
+        safeBillDate,
+        paymentTermsDays ? parseInt(paymentTermsDays, 10) : 15
+      );
 
     // Purchase-to-Sale Order Linking: map factory purchase cost directly onto the selected Customer Sales Bill
     if (isPurchase && linkedSalesBill) {
@@ -555,9 +948,12 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
       const updatedCostSub = taxableValue;
       const updatedCostGst = totalGst;
       const updatedCostTotal = grandTotal;
-      const updatedDyeCost = stereoDyeCharge > 0 ? stereoDyeCharge : linkedSalesBill.stereoDyeCost || 0;
-      const updatedMfgBal = Math.max(0, updatedCostTotal - mfgPaid);
-      const updatedNetProfit = (linkedSalesBill.totalSaleAmount || 0) - updatedCostTotal - updatedDyeCost;
+      const updatedDyeCost =
+        stereoDyeCharge > 0 ? stereoDyeCharge : linkedSalesBill.stereoDyeCost || 0;
+      const updatedMfgBal = Math.max(0, round2(updatedCostTotal - mfgPaid));
+      const updatedNetProfit = round2(
+        (linkedSalesBill.totalSaleAmount || 0) - updatedCostTotal - updatedDyeCost
+      );
       const updatedMarginPct =
         (linkedSalesBill.totalSaleAmount || 0) > 0
           ? Math.round((updatedNetProfit / linkedSalesBill.totalSaleAmount) * 100)
@@ -585,7 +981,7 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
             : 'unpaid',
         notes: [
           linkedSalesBill.notes || '',
-          `Linked Factory Purchase Bill #${billNumber.trim() || 'Draft'} (${party.name}) · Cost ${formatCurrency(updatedCostTotal)} · Net Profit ${formatCurrency(updatedNetProfit)} (${updatedMarginPct}%)`,
+          `Linked Factory Purchase Bill #${billNumber.trim() || 'Vendor-Inv'} (${party.name}) · Cost ${formatCurrency(updatedCostTotal)} · Net Profit ${formatCurrency(updatedNetProfit)} (${updatedMarginPct}%)`,
         ]
           .filter(Boolean)
           .join(' | '),
@@ -594,28 +990,46 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
 
     const nums = calculateNextBillNumbers(seqBills);
     const isVault = ledgerTier === 'non_gst';
-    const mappedUnit: UnitType = unitOption === 'pcs' ? 'pcs' : 'kg';
-    const safeFactor = Math.max(0.01, Number(conversionFactor) || 1);
 
-    const buyQty = mappedUnit === 'kg' ? quantity : parseFloat((quantity / safeFactor).toFixed(2));
-    const sellQty = mappedUnit === 'kg' ? quantity : quantity;
+    // Purchase Bills ALWAYS keep the vendor's exact invoice number as BOTH billNumber AND masterRefNo.
+    // JP-2627-XXX is reserved strictly for Sales Bills.
+    const finalBillNumber = isPurchase
+      ? billNumber.trim() || `PUR-${Date.now().toString().slice(-4)}`
+      : billNumber.trim() || (isVault ? nums.nonGstBillNo : nums.gstBillNo);
+    const finalMasterRefNo = isPurchase ? finalBillNumber : nums.masterRefNo;
 
-    const lineItem: LineItem = {
-      id: `li-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      description: `${itemDescription.trim() || 'Packaging Goods'}${unitOption === 'rolls' ? ' (Rolls)' : unitOption === 'bundles' ? ' (Bundles)' : ''}`,
-      bagSize: specWidth && specHeight ? `${specWidth}x${specHeight}` : undefined,
-      micronGauge: specMicron ? `${specMicron} Micron` : undefined,
-      materialType: bagMaterial,
-      buyUnit: 'kg',
-      sellUnit: mappedUnit,
-      buyQty,
-      sellQty,
-      conversionFactor: safeFactor,
-      buyRate: isPurchase ? rate : 0,
-      buyAmount: isPurchase ? taxableValue : 0,
-      sellRate: isPurchase ? 0 : rate,
-      sellAmount: isPurchase ? 0 : taxableValue,
-    };
+    const validRows = lineItems.filter(
+      (r) => r.description.trim() || r.qty > 0 || r.rate > 0 || r.amount > 0
+    );
+    const rowsToPersist = validRows.length > 0 ? validRows : lineItems.slice(0, 1);
+
+    const mappedItems: LineItem[] = rowsToPersist.map((row, idx) => {
+      const erpUnit = mapUnitLabelToErpUnit(row.unit);
+      const safeFactor = Math.max(0.01, Number(row.conversionFactor) || 1);
+      const rowAmount = round2(row.amount || row.qty * row.rate);
+      const buyQty = erpUnit === 'kg' ? row.qty : round2(row.qty / safeFactor);
+      const sellQty = row.qty;
+      const pktsNum = row.packetsCount ? parseFloat(row.packetsCount) || undefined : undefined;
+
+      return {
+        id: `li-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+        description: row.description.trim() || 'Item',
+        hsnSac: row.hsnSac.trim() || undefined,
+        packetsCount: pktsNum,
+        bagSize: row.bagSize || (specWidth && specHeight ? `${specWidth}x${specHeight}` : undefined),
+        micronGauge: row.micronGauge || (specMicron ? `${specMicron} Micron` : undefined),
+        materialType: row.materialType || bagMaterial,
+        buyUnit: 'kg',
+        sellUnit: erpUnit,
+        buyQty,
+        sellQty,
+        conversionFactor: safeFactor,
+        buyRate: isPurchase ? row.rate : 0,
+        buyAmount: isPurchase ? rowAmount : 0,
+        sellRate: isPurchase ? 0 : row.rate,
+        sellAmount: isPurchase ? 0 : rowAmount,
+      };
+    });
 
     const saleSub = isPurchase ? 0 : taxableValue;
     const saleGst = isPurchase ? 0 : totalGst;
@@ -625,16 +1039,23 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
     const costGst = isPurchase ? totalGst : 0;
     const costTotal = isPurchase ? grandTotal : 0;
 
-    // Leave net profit at 0 until purchase cost is linked to this sales bill
-    const netProfit = !isPurchase && costTotal > 0 ? saleTotal - costTotal : 0;
-    const marginPct = !isPurchase && costTotal > 0 && saleTotal > 0 ? Math.round((netProfit / saleTotal) * 100) : 0;
+    const netProfit = !isPurchase && costTotal > 0 ? round2(saleTotal - costTotal) : 0;
+    const marginPct =
+      !isPurchase && costTotal > 0 && saleTotal > 0 ? Math.round((netProfit / saleTotal) * 100) : 0;
+
+    const taxSummaryNote =
+      ledgerTier === 'gst'
+        ? gstMode === 'inter'
+          ? `IGST ₹${igstAmount.toFixed(2)}`
+          : `CGST ₹${cgstAmount.toFixed(2)} + SGST ₹${sgstAmount.toFixed(2)}`
+        : 'Non-GST';
 
     return {
       id: `bill_imp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      masterRefNo: nums.masterRefNo,
-      billNumber: billNumber.trim() || (isVault ? nums.nonGstBillNo : nums.gstBillNo),
-      date: billDate,
-      dueDate,
+      masterRefNo: finalMasterRefNo,
+      billNumber: finalBillNumber,
+      date: safeBillDate,
+      dueDate: safeDueDate,
       customerId: isPurchase ? 'self_warehouse' : party.id,
       customerName: isPurchase ? 'Self / Warehouse Stock' : party.name,
       customerCity: isPurchase ? '' : party.city,
@@ -648,7 +1069,7 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
       manufacturerTaxType: ledgerTier,
       stereoDyeCost: isPurchase ? stereoDyeCharge : 0,
       stereoDyeSale: isPurchase ? 0 : stereoDyeCharge,
-      items: [lineItem],
+      items: mappedItems,
       subtotalSale: saleSub,
       gstAmountSale: saleGst,
       totalSaleAmount: saleTotal,
@@ -665,13 +1086,20 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
       customerPayments: [],
       manufacturerPaidAmount: 0,
       manufacturerBalanceDue: isHistorical || !isPurchase ? 0 : costTotal,
-      manufacturerPaymentStatus: isHistorical || !isPurchase || costTotal <= 0 ? 'fully_paid' : 'unpaid',
+      manufacturerPaymentStatus:
+        isHistorical || !isPurchase || costTotal <= 0 ? 'fully_paid' : 'unpaid',
       manufacturerPayments: [],
       isNonGstVault: isVault,
       isHistorical,
-      notes: `${isHistorical ? '[Historical Backfill] ' : ''}Imported via Smart Invoice Importer (${
-        activeItem?.fileName || 'Document'
-      }) · ${isVault ? 'Series 2 Stealth Vault' : 'Series 1 Regular GST'}`,
+      notes: [
+        isHistorical ? '[Historical Backfill]' : '',
+        `Imported via Smart Invoice Importer (${activeItem?.fileName || 'Document'})`,
+        isVault ? 'Series 2 Stealth Vault' : `Series 1 Regular GST (${taxSummaryNote})`,
+        roundOff !== 0 ? `Round Off: ${roundOff > 0 ? '+' : ''}${roundOff.toFixed(2)}` : '',
+        paymentTermsDays ? `Terms: ${paymentTermsDays} days` : '',
+      ]
+        .filter(Boolean)
+        .join(' · '),
     };
   };
 
@@ -693,6 +1121,14 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
       notifyChangesSaved('Duplicate invoice blocked. Check Override or Skip this file.');
       return;
     }
+    if (!partyNameInput.trim()) {
+      notifyChangesSaved('Please enter a party name before approving this bill.');
+      return;
+    }
+    if (docType === 'purchase_bill' && !billNumber.trim()) {
+      notifyChangesSaved('Please enter the vendor invoice number before approving.');
+      return;
+    }
 
     const newBill = buildBillFromActiveForm(allBills);
     onSaveBill(newBill);
@@ -700,13 +1136,18 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
 
     const updatedQueue = queue.map((it, idx) =>
       idx === currentIndex
-        ? { ...it, status: 'verified' as const, verifiedAt: new Date().toISOString(), savedBillId: newBill.id }
+        ? {
+            ...it,
+            status: 'verified' as const,
+            verifiedAt: new Date().toISOString(),
+            savedBillId: newBill.id,
+          }
         : it
     );
     setQueue(updatedQueue);
 
     notifyChangesSaved(
-      `Saved #${newBill.billNumber} (${newBill.masterRefNo}) → ${
+      `Saved #${newBill.billNumber} → ${
         newBill.isNonGstVault ? 'Stealth Vault (Series 2)' : 'GST Ledger (Series 1)'
       }`
     );
@@ -732,6 +1173,7 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
     const updatedQueue = [...queue];
     let approvedCount = 0;
     let skippedDuplicates = 0;
+    let skippedIncomplete = 0;
 
     try {
       for (let i = 0; i < updatedQueue.length; i++) {
@@ -745,27 +1187,58 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
         }
 
         const ext = extractedItem.extractedData;
-        if (!ext) continue;
+        if (!ext || ext.ocrKeyMissing) {
+          skippedIncomplete++;
+          continue;
+        }
 
         const isPurchase = (ext.documentType || docType) === 'purchase_bill';
         const gstStatus = detectGstStatus(ext);
         const tier: TaxType = gstStatus.isGst ? 'gst' : 'non_gst';
         const partyName = isPurchase
-          ? ext.manufacturerName || ext.customerName || 'Vendor Party'
-          : ext.customerName || ext.manufacturerName || 'Customer Party';
-        const partyGstin = isPurchase ? ext.manufacturerGstin || '' : ext.customerGstin || '';
+          ? ext.manufacturerName || ext.customerName || ''
+          : ext.customerName || ext.manufacturerName || '';
+        const partyGstin = (
+          isPurchase ? ext.manufacturerGstin || '' : ext.customerGstin || ''
+        )
+          .trim()
+          .toUpperCase();
+        const partyState = (
+          isPurchase
+            ? ext.manufacturerStateCode || ext.customerStateCode || ''
+            : ext.customerStateCode || ext.manufacturerStateCode || ''
+        )
+          .trim()
+          .slice(0, 2);
+
         const nums = calculateNextBillNumbers(workingBills);
-        const bNo = ext.billNumber || (tier === 'non_gst' ? nums.nonGstBillNo : nums.gstBillNo);
+        const bNo = isPurchase
+          ? (ext.billNumber || '').trim()
+          : ext.billNumber || (tier === 'non_gst' ? nums.nonGstBillNo : nums.gstBillNo);
         const bDate = ext.date || new Date().toISOString().split('T')[0];
 
-        const firstItem = ext.items?.[0];
-        const sub =
-          Number(isPurchase ? ext.subtotalCost || ext.subtotalSale || 0 : ext.subtotalSale || ext.subtotalCost || 0) ||
-          Math.round((firstItem?.sellQty || 1) * (firstItem?.sellRate || 0));
-        const gstAmt = tier === 'gst'
-          ? Math.round(Number(isPurchase ? ext.gstAmountCost || ext.gstAmountSale || 0 : ext.gstAmountSale || ext.gstAmountCost || 0) || sub * 0.18)
-          : 0;
-        const tot = sub + gstAmt;
+        const rawSub = round2(
+          Number(
+            ext.taxableValue ??
+              (isPurchase ? ext.subtotalCost || ext.subtotalSale || 0 : ext.subtotalSale || ext.subtotalCost || 0)
+          )
+        );
+        const rawGst =
+          tier === 'gst'
+            ? round2(
+                Number(ext.cgstAmount || 0) +
+                  Number(ext.sgstAmount || 0) +
+                  Number(ext.igstAmount || 0) ||
+                  Number(isPurchase ? ext.gstAmountCost || ext.gstAmountSale || 0 : ext.gstAmountSale || ext.gstAmountCost || 0)
+              )
+            : 0;
+        const rawRound = round2(Number(ext.roundOff || 0));
+        const tot = round2(Number(ext.grandTotal || 0) || rawSub + rawGst + rawRound);
+
+        if (!partyName.trim() || !bNo || tot <= 0) {
+          skippedIncomplete++;
+          continue;
+        }
 
         // Duplicate Firewall check
         const dupHash = computeInvoiceDuplicateHash(partyName, bNo, bDate, tot);
@@ -782,47 +1255,57 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
           partyName,
           isPurchase ? 'manufacturer' : 'customer',
           partyGstin,
+          partyState,
           isPurchase ? ext.manufacturerCity || '' : ext.customerCity || '',
           isPurchase ? ext.manufacturerPhone || '' : ext.customerPhone || '',
           tier,
-          isPurchase ? (ext as any).manufacturerAddress || '' : ext.customerAddress || ''
+          isPurchase ? ext.manufacturerAddress || '' : ext.customerAddress || '',
+          ext.vendorBankAccount || '',
+          ext.vendorIfsc || '',
+          ''
         );
 
-        const due = new Date(bDate);
-        due.setDate(due.getDate() + 15);
-        const dueStr = isNaN(due.getTime()) ? bDate : due.toISOString().split('T')[0];
+        const dueStr =
+          ext.dueDate || computeDueDateFromTerms(bDate, ext.paymentTermsDays || 15);
 
-        const lineItems: LineItem[] =
+        const mappedItems: LineItem[] =
           ext.items && ext.items.length > 0
-            ? ext.items.map((it, idx) => ({
-                id: `li-${Date.now()}-${i}-${idx}`,
-                description: it.description || 'Packaging Goods',
-                bagSize: it.bagSize,
-                micronGauge: it.micronGauge,
-                materialType: it.materialType || 'HM',
-                buyUnit: 'kg',
-                sellUnit: it.sellUnit === 'pcs' ? 'pcs' : 'kg',
-                buyQty: it.buyQty || it.sellQty || 1,
-                sellQty: it.sellQty || it.buyQty || 1,
-                conversionFactor: it.conversionFactor || 20,
-                buyRate: it.buyRate || it.sellRate || 0,
-                buyAmount: it.buyAmount || sub,
-                sellRate: it.sellRate || it.buyRate || 0,
-                sellAmount: it.sellAmount || sub,
-              }))
+            ? ext.items.map((it, idx) => {
+                const q = Number(it.qty ?? (isPurchase ? it.buyQty : it.sellQty) ?? 0);
+                const r = Number(it.rate ?? (isPurchase ? it.buyRate : it.sellRate) ?? 0);
+                const a = round2(Number(it.amount ?? (isPurchase ? it.buyAmount : it.sellAmount) ?? q * r));
+                return {
+                  id: `li-${Date.now()}-${i}-${idx}`,
+                  description: it.description || 'Item',
+                  hsnSac: it.hsnSac,
+                  packetsCount: it.packetsCount,
+                  bagSize: it.bagSize,
+                  micronGauge: it.micronGauge,
+                  materialType: it.materialType || 'HM',
+                  buyUnit: 'kg',
+                  sellUnit: mapUnitLabelToErpUnit(it.unit || it.sellUnit),
+                  buyQty: q,
+                  sellQty: q,
+                  conversionFactor: it.conversionFactor || 1,
+                  buyRate: isPurchase ? r : 0,
+                  buyAmount: isPurchase ? a : 0,
+                  sellRate: isPurchase ? 0 : r,
+                  sellAmount: isPurchase ? 0 : a,
+                };
+              })
             : [
                 {
                   id: `li-${Date.now()}-${i}`,
-                  description: 'Packaging Goods',
+                  description: 'Imported Invoice Total',
                   buyUnit: 'kg',
                   sellUnit: 'kg',
                   buyQty: 1,
                   sellQty: 1,
                   conversionFactor: 1,
-                  buyRate: sub,
-                  buyAmount: sub,
-                  sellRate: sub,
-                  sellAmount: sub,
+                  buyRate: isPurchase ? rawSub : 0,
+                  buyAmount: isPurchase ? rawSub : 0,
+                  sellRate: isPurchase ? 0 : rawSub,
+                  sellAmount: isPurchase ? 0 : rawSub,
                 },
               ];
 
@@ -830,10 +1313,11 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
 
         const billObj: Bill = {
           id: `bill_batch_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`,
-          masterRefNo: nums.masterRefNo,
+          // Purchase Bills keep vendor invoice # as masterRefNo
+          masterRefNo: isPurchase ? bNo : nums.masterRefNo,
           billNumber: bNo,
           date: bDate,
-          dueDate: ext.dueDate || dueStr,
+          dueDate: dueStr,
           customerId: isPurchase ? 'self_warehouse' : party.id,
           customerName: isPurchase ? 'Self / Warehouse Stock' : party.name,
           customerCity: isPurchase ? '' : party.city,
@@ -844,27 +1328,31 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
           manufacturerCity: isPurchase ? party.city : '',
           manufacturerGstin: isPurchase ? party.gstin : '',
           manufacturerTaxType: tier,
-          items: lineItems,
-          subtotalSale: isPurchase ? 0 : sub,
-          gstAmountSale: isPurchase ? 0 : gstAmt,
+          items: mappedItems,
+          subtotalSale: isPurchase ? 0 : rawSub,
+          gstAmountSale: isPurchase ? 0 : rawGst,
           totalSaleAmount: isPurchase ? 0 : tot,
-          subtotalCost: isPurchase ? sub : 0,
-          gstAmountCost: isPurchase ? gstAmt : 0,
+          subtotalCost: isPurchase ? rawSub : 0,
+          gstAmountCost: isPurchase ? rawGst : 0,
           totalCostAmount: isPurchase ? tot : 0,
           netProfit: 0,
           profitMarginPercent: 0,
           orderStatus: 'completed',
           customerPaidAmount: 0,
           customerBalanceDue: batchHistorical || isPurchase || tot <= 0 ? 0 : tot,
-          customerPaymentStatus: batchHistorical || isPurchase || tot <= 0 ? 'fully_paid' : 'unpaid',
+          customerPaymentStatus:
+            batchHistorical || isPurchase || tot <= 0 ? 'fully_paid' : 'unpaid',
           customerPayments: [],
           manufacturerPaidAmount: 0,
           manufacturerBalanceDue: batchHistorical || !isPurchase || tot <= 0 ? 0 : tot,
-          manufacturerPaymentStatus: batchHistorical || !isPurchase || tot <= 0 ? 'fully_paid' : 'unpaid',
+          manufacturerPaymentStatus:
+            batchHistorical || !isPurchase || tot <= 0 ? 'fully_paid' : 'unpaid',
           manufacturerPayments: [],
           isNonGstVault: tier === 'non_gst',
           isHistorical: batchHistorical,
-          notes: `${batchHistorical ? '[Historical Backfill] ' : ''}Batch Approved via Smart Invoice Importer (${item.fileName})`,
+          notes: `${batchHistorical ? '[Historical Backfill] ' : ''}Batch Approved via Smart Invoice Importer (${item.fileName})${
+            rawRound !== 0 ? ` · Round Off: ${rawRound > 0 ? '+' : ''}${rawRound.toFixed(2)}` : ''
+          }`,
         };
 
         onSaveBill(billObj);
@@ -882,11 +1370,10 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
       setSessionSavedBills((prev) => [...prev, ...workingBills.slice(allBills.length)]);
       setQueue(updatedQueue);
 
-      notifyChangesSaved(
-        `Batch complete: ${approvedCount} bill(s) approved${
-          skippedDuplicates > 0 ? ` · ${skippedDuplicates} duplicate(s) blocked` : ''
-        }.`
-      );
+      const parts = [`${approvedCount} bill(s) approved`];
+      if (skippedDuplicates > 0) parts.push(`${skippedDuplicates} duplicate(s) blocked`);
+      if (skippedIncomplete > 0) parts.push(`${skippedIncomplete} need manual review`);
+      notifyChangesSaved(`Batch complete: ${parts.join(' · ')}.`);
     } finally {
       setIsBatchApproving(false);
     }
@@ -932,7 +1419,7 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-3 sm:p-5">
-      <div className="relative flex flex-col w-full max-w-[96vw] xl:max-w-[1440px] h-[94vh] bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden">
+      <div className="relative flex flex-col w-full max-w-[96vw] xl:max-w-[1480px] h-[94vh] bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden">
         {/* Top Header */}
         <div className="flex items-center justify-between gap-4 px-5 py-3.5 border-b border-slate-200 bg-white shrink-0">
           <div className="min-w-0">
@@ -969,6 +1456,21 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {onOpenSettings && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                  hasStoredGeminiKey
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                    : 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
+                }`}
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>{hasStoredGeminiKey ? 'AI OCR Ready' : 'Set OCR Key'}</span>
+              </button>
+            )}
+
             <input
               ref={fileInputRef}
               type="file"
@@ -1003,10 +1505,8 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
 
         {/* Main Body */}
         {queue.length === 0 ? (
-          /* Clean Dropzone Empty State */
           <div className="flex-1 flex flex-col items-center justify-center p-6 sm:p-10 bg-slate-50/70 overflow-y-auto">
             <div className="w-full max-w-2xl space-y-6">
-              {/* Default Mode Selector */}
               <div className="flex items-center justify-center">
                 <div className="inline-flex items-center p-1 bg-slate-200/70 rounded-xl">
                   <button
@@ -1055,7 +1555,7 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                   Drop single or 100+ invoices to scan and route
                 </h3>
                 <p className="text-sm text-slate-500 mt-1.5 max-w-md mx-auto">
-                  Supports PDF, JPG, PNG, CSV, and Excel (.xlsx). Gemini Vision OCR extracts line items, auto-sorts GST vs. Non-GST Vault, and checks for duplicates.
+                  Supports PDF, JPG, PNG, CSV, and Excel (.xlsx). Gemini 2.5 Flash Vision extracts every line item, GST split (IGST vs CGST+SGST), vendor bank details, and checks for duplicates.
                 </p>
                 <div className="mt-6">
                   <span className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#243333] hover:bg-[#1A2626] rounded-lg transition-colors">
@@ -1063,9 +1563,9 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                   </span>
                 </div>
                 <div className="mt-6 pt-5 border-t border-slate-100 flex items-center justify-center gap-4 text-xs text-slate-500 flex-wrap">
-                  <span>1-Active + 1-Buffered Memory Guard</span>
+                  <span>GSTIN-First Party Matching</span>
                   <span aria-hidden="true">·</span>
-                  <span>Auto Series 1 / 2 / 3 Routing</span>
+                  <span>Multi-Row Line Items</span>
                   <span aria-hidden="true">·</span>
                   <span>Duplicate Invoice Firewall</span>
                 </div>
@@ -1076,7 +1576,7 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
           /* Side-by-Side Split Verification Screen */
           <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
             {/* LEFT PANE: High-Res Zoomable/Rotatable Document Viewer */}
-            <div className="lg:w-[50%] flex flex-col border-b lg:border-b-0 lg:border-r border-slate-200 bg-slate-100/80 min-h-[260px] lg:min-h-0">
+            <div className="lg:w-[46%] flex flex-col border-b lg:border-b-0 lg:border-r border-slate-200 bg-slate-100/80 min-h-[260px] lg:min-h-0">
               {/* Viewer Toolbar */}
               <div className="flex items-center justify-between px-4 py-2.5 bg-white border-b border-slate-200 shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
@@ -1090,6 +1590,16 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleRescanActive}
+                    disabled={isExtracting}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-md cursor-pointer disabled:opacity-50"
+                    title="Re-run Gemini Vision OCR"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isExtracting ? 'animate-spin' : ''}`} />
+                    <span>Rescan</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => setZoom((z) => Math.max(50, z - 20))}
@@ -1160,7 +1670,10 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                       <thead>
                         <tr className="bg-slate-50 border-b border-slate-200">
                           {activeItem.csvData.headers.map((h, i) => (
-                            <th key={i} className="px-3 py-2 font-semibold text-slate-700 whitespace-nowrap">
+                            <th
+                              key={i}
+                              className="px-3 py-2 font-semibold text-slate-700 whitespace-nowrap"
+                            >
                               {h || `Col ${i + 1}`}
                             </th>
                           ))}
@@ -1221,37 +1734,73 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
             </div>
 
             {/* RIGHT PANE: Auto-Extracted Editable Bill Entry Form */}
-            <div className="lg:w-[50%] flex flex-col bg-white min-h-0">
-              <div className="flex-1 overflow-y-auto p-5 space-y-5">
+            <div className="lg:w-[54%] flex flex-col bg-white min-h-0">
+              <div className="flex-1 overflow-y-auto p-5 space-y-4">
                 {/* Extraction Loading State */}
                 {isExtracting && (
                   <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700">
                     <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#C87D4B]" />
-                    <span>Running Gemini Vision OCR & GST ledger classification...</span>
+                    <span>Reading invoice with Gemini 2.5 Flash Vision OCR...</span>
+                  </div>
+                )}
+
+                {/* Missing Gemini API Key Banner */}
+                {!isExtracting && ocrKeyMissing && (
+                  <div className="flex items-start justify-between gap-3 px-3.5 py-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-900">
+                    <div className="flex items-start gap-2.5">
+                      <KeyRound className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <span>{MISSING_OCR_KEY_MESSAGE}</span>
+                    </div>
+                    {onOpenSettings && (
+                      <button
+                        type="button"
+                        onClick={onOpenSettings}
+                        className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white font-semibold rounded-lg shrink-0 cursor-pointer transition-colors"
+                      >
+                        Open Settings
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* OCR Error Banner */}
+                {!isExtracting && !ocrKeyMissing && ocrError && (
+                  <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-semibold">OCR Notice: </span>
+                      <span>{ocrError}</span>
+                    </div>
                   </div>
                 )}
 
                 {/* Duplicate Invoice Firewall Alert */}
                 {activeDuplicateMatch && (
                   <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 space-y-2">
-                    <div className="flex items-start justify-between gap-2.5">
-                      <div className="flex items-start gap-2.5">
-                        <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                        <div className="text-xs text-rose-900">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="inline-flex items-center px-2 py-0.5 rounded bg-rose-600 text-white text-[11px] font-semibold">
-                              Duplicate Invoice Detected
-                            </span>
-                            <span className="font-semibold">Blocked by Invoice Firewall</span>
-                          </div>
-                          <p className="text-rose-700 mt-1">
-                            Matches existing Bill <span className="font-mono font-semibold">#{activeDuplicateMatch.billNumber}</span> ({activeDuplicateMatch.date}) for{' '}
-                            <span className="font-medium">{partyNameInput}</span> totaling{' '}
-                            <span className="font-mono tabular-nums font-semibold">
-                              {formatCurrency(activeDuplicateMatch.totalSaleAmount || activeDuplicateMatch.totalCostAmount)}
-                            </span>.
-                          </p>
+                    <div className="flex items-start gap-2.5">
+                      <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      <div className="text-xs text-rose-900">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded bg-rose-600 text-white text-[11px] font-semibold">
+                            Duplicate Invoice Detected
+                          </span>
+                          <span className="font-semibold">Blocked by Invoice Firewall</span>
                         </div>
+                        <p className="text-rose-700 mt-1">
+                          Matches existing Bill{' '}
+                          <span className="font-mono font-semibold">
+                            #{activeDuplicateMatch.billNumber}
+                          </span>{' '}
+                          ({activeDuplicateMatch.date}) for{' '}
+                          <span className="font-medium">{partyNameInput}</span> totaling{' '}
+                          <span className="font-mono tabular-nums font-semibold">
+                            {formatCurrency(
+                              activeDuplicateMatch.totalSaleAmount ||
+                                activeDuplicateMatch.totalCostAmount
+                            )}
+                          </span>
+                          .
+                        </p>
                       </div>
                     </div>
                     <label className="flex items-center gap-2 text-xs text-rose-800 pl-6 cursor-pointer select-none">
@@ -1299,20 +1848,20 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                   </div>
 
                   <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <label className="text-xs font-medium text-slate-600">
                         Auto-Sorted Ledger Series
                       </label>
-                      {autoSortReason && (
-                        <span className="text-[11px] text-slate-400">{autoSortReason}</span>
-                      )}
+                      <span className="text-[11px] text-slate-500 truncate">
+                        {displaySeriesReason}
+                      </span>
                     </div>
                     <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg">
                       <button
                         type="button"
                         onClick={() => {
                           setLedgerTier('gst');
-                          recalcFromQtyRate(quantity, rate, stereoDyeCharge, 'gst', gstMode);
+                          applyTaxCalculation(taxableValue, 'gst', gstMode);
                         }}
                         className={`py-1.5 text-xs font-medium rounded-md transition-colors flex items-center justify-center gap-1 cursor-pointer ${
                           ledgerTier === 'gst'
@@ -1327,7 +1876,7 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                         type="button"
                         onClick={() => {
                           setLedgerTier('non_gst');
-                          recalcFromQtyRate(quantity, rate, stereoDyeCharge, 'non_gst', gstMode);
+                          applyTaxCalculation(taxableValue, 'non_gst', gstMode);
                         }}
                         className={`py-1.5 text-xs font-medium rounded-md transition-colors flex items-center justify-center gap-1 cursor-pointer ${
                           ledgerTier === 'non_gst'
@@ -1342,93 +1891,113 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                   </div>
                 </div>
 
-                {/* Master Combined Serial Metadata */}
+                {/* Series 3 Master Reference Strip (Vendor Invoice # for Purchase Bills, JP-2627-XXX for Sales Bills) */}
                 <div className="flex items-center justify-between px-3.5 py-2 rounded-lg bg-slate-50 border border-slate-200/80 text-xs text-slate-600">
-                  <div className="flex items-center gap-2">
-                    <Layers className="w-3.5 h-3.5 text-[#C87D4B]" />
-                    <span>Series 3 Master Serial:</span>
-                    <span className="font-mono font-semibold text-slate-900">
-                      {nextNumbers.masterRefNo}
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Layers className="w-3.5 h-3.5 text-[#C87D4B] shrink-0" />
+                    <span className="shrink-0">
+                      {docType === 'purchase_bill'
+                        ? 'Series 3 Vendor Ref:'
+                        : 'Series 3 Master Serial:'}
+                    </span>
+                    <span className="font-mono font-semibold text-slate-900 truncate">
+                      {docType === 'purchase_bill'
+                        ? billNumber.trim() || 'Enter vendor invoice #'
+                        : nextNumbers.masterRefNo}
                     </span>
                   </div>
-                  <span className="text-[11px] text-slate-500">
-                    {ledgerTier === 'non_gst'
-                      ? 'Encrypted via vaultCrypto'
-                      : 'Public GST Ledger'}
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0 text-[11px] text-slate-500">
+                    {extractionEngineLabel && (
+                      <span className="font-mono text-slate-400">{extractionEngineLabel}</span>
+                    )}
+                    <span>
+                      {ledgerTier === 'non_gst' ? 'Vault (Encrypted)' : 'Public GST Ledger'}
+                    </span>
+                  </div>
                 </div>
 
                 {/* Purchase-to-Sale Order Linking (Optional on Purchase Bills) */}
                 {docType === 'purchase_bill' && (
-                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <label className="text-xs font-semibold text-slate-800">
                         Link to Customer Sales Order / Bill (Optional)
                       </label>
                       <span className="text-[11px] text-slate-500">
-                        Maps factory cost to true Net Profit ₹ & Margin %
+                        Maps cost to Net Profit ₹ &amp; Margin %
                       </span>
                     </div>
                     <select
                       value={linkedSalesBillId}
                       onChange={(e) => setLinkedSalesBillId(e.target.value)}
-                      className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
+                      className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
                     >
                       <option value="">Standalone Purchase Bill (Warehouse / General Stock)</option>
                       {linkableSalesBills.map((sb) => (
                         <option key={sb.id} value={sb.id}>
-                          #{sb.billNumber} · {sb.customerName} ({sb.date}) — Sale {formatCurrency(sb.totalSaleAmount)}
+                          #{sb.billNumber} · {sb.customerName} ({sb.date}) — Sale{' '}
+                          {formatCurrency(sb.totalSaleAmount)}
                         </option>
                       ))}
                     </select>
-                    {linkedSalesBill && (() => {
-                      const effDye = stereoDyeCharge > 0 ? stereoDyeCharge : linkedSalesBill.stereoDyeCost || 0;
-                      const projProfit = (linkedSalesBill.totalSaleAmount || 0) - grandTotal - effDye;
-                      const projMargin =
-                        (linkedSalesBill.totalSaleAmount || 0) > 0
-                          ? ((projProfit / linkedSalesBill.totalSaleAmount) * 100).toFixed(1)
-                          : '0.0';
-                      return (
-                        <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
-                          <div className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
-                            <span className="text-[10px] text-slate-500 block">Linked Sale</span>
-                            <span className="font-mono font-semibold text-slate-900">
-                              {formatCurrency(linkedSalesBill.totalSaleAmount)}
-                            </span>
+                    {linkedSalesBill &&
+                      (() => {
+                        const effDye =
+                          stereoDyeCharge > 0
+                            ? stereoDyeCharge
+                            : linkedSalesBill.stereoDyeCost || 0;
+                        const projProfit =
+                          (linkedSalesBill.totalSaleAmount || 0) - grandTotal - effDye;
+                        const projMargin =
+                          (linkedSalesBill.totalSaleAmount || 0) > 0
+                            ? ((projProfit / linkedSalesBill.totalSaleAmount) * 100).toFixed(1)
+                            : '0.0';
+                        return (
+                          <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
+                            <div className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
+                              <span className="text-[10px] text-slate-500 block">Linked Sale</span>
+                              <span className="font-mono font-semibold text-slate-900">
+                                {formatCurrency(linkedSalesBill.totalSaleAmount)}
+                              </span>
+                            </div>
+                            <div className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
+                              <span className="text-[10px] text-slate-500 block">
+                                Factory + Dye Cost
+                              </span>
+                              <span className="font-mono font-semibold text-slate-900">
+                                {formatCurrency(grandTotal + effDye)}
+                              </span>
+                            </div>
+                            <div className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
+                              <span className="text-[10px] text-slate-500 block">
+                                Order Net Profit
+                              </span>
+                              <span
+                                className={`font-mono font-semibold ${
+                                  projProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                                }`}
+                              >
+                                {formatCurrency(projProfit)} ({projMargin}%)
+                              </span>
+                            </div>
                           </div>
-                          <div className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
-                            <span className="text-[10px] text-slate-500 block">Factory + Dye Cost</span>
-                            <span className="font-mono font-semibold text-slate-900">
-                              {formatCurrency(grandTotal + effDye)}
-                            </span>
-                          </div>
-                          <div className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
-                            <span className="text-[10px] text-slate-500 block">Order Net Profit</span>
-                            <span
-                              className={`font-mono font-semibold ${
-                                projProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'
-                              }`}
-                            >
-                              {formatCurrency(projProfit)} ({projMargin}%)
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })()}
+                        );
+                      })()}
                   </div>
                 )}
 
-                {/* Row 2: Invoice No, Date, Due Date */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {/* Row 2: Invoice No, Date, Terms, Due Date */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div>
                     <label className="block text-xs font-medium text-slate-600 mb-1">
-                      Invoice / Bill No
+                      {docType === 'purchase_bill' ? 'Vendor Invoice #' : 'Invoice / Bill No'}
                     </label>
                     <input
                       type="text"
                       value={billNumber}
                       onChange={(e) => setBillNumber(e.target.value)}
-                      className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
+                      placeholder={docType === 'purchase_bill' ? 'e.g. RI/2026-27/369' : 'JP-2627-001'}
+                      className="w-full px-2.5 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
                     />
                   </div>
                   <div>
@@ -1441,9 +2010,36 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                       onChange={(e) => {
                         const nextDate = e.target.value;
                         setBillDate(nextDate);
-                        setIsHistorical(isDateBeforeGoLive(nextDate, effectiveGoLiveDate));
+                        setIsHistorical(
+                          Boolean(nextDate) && isDateBeforeGoLive(nextDate, effectiveGoLiveDate)
+                        );
+                        if (nextDate && paymentTermsDays) {
+                          setDueDate(
+                            computeDueDateFromTerms(nextDate, parseInt(paymentTermsDays, 10))
+                          );
+                        }
                       }}
-                      className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
+                      className="w-full px-2.5 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      Terms (Days)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={paymentTermsDays}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setPaymentTermsDays(v);
+                        const days = parseInt(v, 10);
+                        if (billDate && !isNaN(days) && days > 0) {
+                          setDueDate(computeDueDateFromTerms(billDate, days));
+                        }
+                      }}
+                      placeholder="e.g. 30"
+                      className="w-full px-2.5 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
                     />
                   </div>
                   <div>
@@ -1454,13 +2050,13 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                       type="date"
                       value={dueDate}
                       onChange={(e) => setDueDate(e.target.value)}
-                      className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
+                      className="w-full px-2.5 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
                     />
                   </div>
                 </div>
 
                 {/* Historical Record (Before Go-Live Date) Toggle */}
-                <label className="flex items-start gap-2.5 px-3 py-2.5 rounded-lg border border-slate-200 bg-slate-50/80 cursor-pointer hover:bg-slate-100/70 transition-colors">
+                <label className="flex items-start gap-2.5 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50/80 cursor-pointer hover:bg-slate-100/70 transition-colors">
                   <input
                     type="checkbox"
                     checked={isHistorical}
@@ -1472,27 +2068,48 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                       Historical Record (Before Go-Live Date)
                     </div>
                     <div className="text-[11px] text-slate-500">
-                      Go-Live: <span className="font-mono">{formatIsoToDDMMYYYY(effectiveGoLiveDate)}</span> · Saved for search, specs &amp; PDF preview only. Will not affect live party balances or stock.
+                      Go-Live:{' '}
+                      <span className="font-mono">{formatIsoToDDMMYYYY(effectiveGoLiveDate)}</span>{' '}
+                      · Saved for search &amp; PDF preview only. Will not affect live balances or stock.
                     </div>
                   </div>
                 </label>
 
-                {/* Row 3: Party Search / Select + Auto-Create Party */}
+                {/* Row 3: Smart Party Auto-Match & Auto-Create (GSTIN-First) */}
                 <div className="space-y-2.5 pt-2 border-t border-slate-100">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-medium text-slate-700">
-                      {docType === 'purchase_bill' ? 'Supplier / Manufacturer Ledger' : 'Customer Ledger'}
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <label className="text-xs font-semibold text-slate-800">
+                      {docType === 'purchase_bill'
+                        ? 'Supplier / Manufacturer Ledger'
+                        : 'Customer Ledger'}
                     </label>
-                    {!selectedPartyId && partyNameInput.trim() && (
-                      <button
-                        type="button"
-                        onClick={handleQuickCreateParty}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-[#C87D4B] hover:text-[#b06a3c] cursor-pointer"
-                      >
-                        <UserPlus className="w-3.5 h-3.5" />
-                        <span>Auto-Create "{partyNameInput.trim()}"</span>
-                      </button>
-                    )}
+                    <div className="flex items-center gap-2">
+                      {livePartyMatch.party ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-semibold">
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>
+                            Linked to Existing Account
+                            {livePartyMatch.matchType === 'gstin'
+                              ? ' (GSTIN match)'
+                              : ' (Name match)'}
+                          </span>
+                        </span>
+                      ) : partyNameInput.trim() ? (
+                        <>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold">
+                            + New Account Will Be Created
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleQuickCreateParty}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#C87D4B] hover:text-[#b06a3c] cursor-pointer"
+                          >
+                            <UserPlus className="w-3 h-3" />
+                            <span>Save Now</span>
+                          </button>
+                        </>
+                      ) : null}
+                    </div>
                   </div>
 
                   <div className="relative">
@@ -1503,8 +2120,10 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                       onFocus={() => setIsPartyDropdownOpen(true)}
                       onBlur={() => setTimeout(() => setIsPartyDropdownOpen(false), 180)}
                       onChange={(e) => {
-                        setPartyNameInput(e.target.value);
+                        const nextName = e.target.value;
+                        setPartyNameInput(nextName);
                         setSelectedPartyId('');
+                        setPartyMatchType('none');
                         setIsPartyDropdownOpen(true);
                       }}
                       placeholder="Search existing party or type new party name..."
@@ -1518,11 +2137,28 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                             type="button"
                             onMouseDown={() => {
                               setSelectedPartyId(p.id);
+                              setPartyMatchType(
+                                partyGstinInput &&
+                                  p.gstin &&
+                                  p.gstin.toUpperCase() === partyGstinInput.toUpperCase()
+                                  ? 'gstin'
+                                  : 'name'
+                              );
                               setPartyNameInput(p.name);
-                              setPartyGstinInput(p.gstin || '');
+                              const g = p.gstin || '';
+                              setPartyGstinInput(g);
+                              const sc =
+                                p.stateCode ||
+                                (g.length >= 2 && /^\d{2}/.test(g) ? g.slice(0, 2) : '');
+                              setPartyStateCodeInput(sc);
                               setPartyAddressInput(p.address || '');
                               setPartyCityInput(p.city || '');
                               setPartyPhoneInput(p.phone || '');
+                              if (p.bankAccount) setPartyBankAccountInput(p.bankAccount);
+                              if (p.ifscCode) setPartyIfscInput(p.ifscCode);
+                              const nextMode = detectGstTaxMode(g, sc, COMPANY_STATE_CODE);
+                              setGstMode(nextMode);
+                              applyTaxCalculation(taxableValue, ledgerTier, nextMode);
                               setIsPartyDropdownOpen(false);
                             }}
                             className="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center justify-between text-xs cursor-pointer"
@@ -1540,23 +2176,65 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                     )}
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-[11px] text-slate-500 mb-1">Party GSTIN</label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div className="col-span-2 sm:col-span-1">
+                      <label className="block text-[11px] text-slate-500 mb-1">GSTIN</label>
                       <input
                         type="text"
                         value={partyGstinInput}
                         onChange={(e) => {
                           const val = e.target.value.toUpperCase();
                           setPartyGstinInput(val);
-                          if (isValidIndianGstin(val) && ledgerTier !== 'gst') {
+                          const sc =
+                            val.length >= 2 && /^\d{2}/.test(val)
+                              ? val.slice(0, 2)
+                              : partyStateCodeInput;
+                          if (val.length >= 2 && /^\d{2}/.test(val)) {
+                            setPartyStateCodeInput(val.slice(0, 2));
+                          }
+                          const matched = findMatchingParty(
+                            allParties,
+                            val,
+                            partyNameInput,
+                            docType === 'purchase_bill' ? 'manufacturer' : 'customer'
+                          );
+                          if (matched.party && matched.matchType === 'gstin') {
+                            setSelectedPartyId(matched.party.id);
+                            setPartyMatchType('gstin');
+                          }
+                          const nextMode = detectGstTaxMode(val, sc, COMPANY_STATE_CODE);
+                          setGstMode(nextMode);
+                          if (isValidGstin(val)) {
                             setLedgerTier('gst');
-                            setAutoSortReason('GSTIN entered');
-                            recalcFromQtyRate(quantity, rate, stereoDyeCharge, 'gst', gstMode);
+                            setDetectedReason('GSTIN detected');
+                            applyTaxCalculation(taxableValue, 'gst', nextMode);
+                          } else {
+                            applyTaxCalculation(taxableValue, ledgerTier, nextMode);
                           }
                         }}
                         placeholder="15-char GSTIN"
-                        className="w-full px-3 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
+                        className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-500 mb-1">
+                        State Code{effectiveStateName ? ` (${effectiveStateName.split(' ')[0]})` : ''}
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={2}
+                        value={partyStateCodeInput}
+                        onChange={(e) => {
+                          const sc = e.target.value.replace(/\D/g, '').slice(0, 2);
+                          setPartyStateCodeInput(sc);
+                          if (sc.length === 2) {
+                            const nextMode = detectGstTaxMode('', sc, COMPANY_STATE_CODE);
+                            setGstMode(nextMode);
+                            applyTaxCalculation(taxableValue, ledgerTier, nextMode);
+                          }
+                        }}
+                        placeholder="e.g. 26"
+                        className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
                       />
                     </div>
                     <div>
@@ -1566,283 +2244,334 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                         value={partyCityInput}
                         onChange={(e) => setPartyCityInput(e.target.value)}
                         placeholder="City"
-                        className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-slate-500 mb-1">Phone / WhatsApp</label>
+                      <label className="block text-[11px] text-slate-500 mb-1">Phone</label>
                       <input
                         type="text"
                         value={partyPhoneInput}
                         onChange={(e) => setPartyPhoneInput(e.target.value)}
                         placeholder="Phone"
-                        className="w-full px-3 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
+                        className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
                       />
                     </div>
                   </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-500 mb-1">Party Address (Auto-saved on new party)</label>
-                    <input
-                      type="text"
-                      value={partyAddressInput}
-                      onChange={(e) => setPartyAddressInput(e.target.value)}
-                      placeholder="Extracted billing / factory street address"
-                      className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
-                    />
-                  </div>
-                </div>
 
-                {/* Row 4: Packaging Specs & Unit Selector */}
-                <div className="space-y-3 pt-2 border-t border-slate-100">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div className="sm:col-span-2">
-                      <label className="block text-xs font-medium text-slate-600 mb-1">
-                        Item Description
-                      </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div className="sm:col-span-1">
+                      <label className="block text-[11px] text-slate-500 mb-1">Address</label>
                       <input
                         type="text"
-                        value={itemDescription}
-                        onChange={(e) => setItemDescription(e.target.value)}
-                        className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
+                        value={partyAddressInput}
+                        onChange={(e) => setPartyAddressInput(e.target.value)}
+                        placeholder="Billing / factory address"
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-600 mb-1">
-                        Bag / Material Type
+                      <label className="block text-[11px] text-slate-500 mb-1">
+                        Bank Account (for Statement Match)
                       </label>
+                      <input
+                        type="text"
+                        value={partyBankAccountInput}
+                        onChange={(e) => setPartyBankAccountInput(e.target.value)}
+                        placeholder="Account No."
+                        className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-500 mb-1">IFSC Code</label>
+                      <input
+                        type="text"
+                        value={partyIfscInput}
+                        onChange={(e) => setPartyIfscInput(e.target.value.toUpperCase())}
+                        placeholder="e.g. HDFC0001234"
+                        className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Row 4: Editable Multi-Row Line Items Table */}
+                <div className="space-y-2.5 pt-2 border-t border-slate-100">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-slate-800">
+                      Line Items ({lineItems.length})
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleAddRow}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#243333] bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add Row</span>
+                    </button>
+                  </div>
+
+                  <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                    <table className="w-full text-xs border-collapse min-w-[600px]">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 text-[11px]">
+                          <th className="px-2 py-2 text-left font-semibold">Description</th>
+                          <th className="px-2 py-2 text-left font-semibold w-20">HSN</th>
+                          <th className="px-2 py-2 text-right font-semibold w-14">Pkts</th>
+                          <th className="px-2 py-2 text-right font-semibold w-20">Qty</th>
+                          <th className="px-2 py-2 text-left font-semibold w-16">Unit</th>
+                          <th className="px-2 py-2 text-right font-semibold w-20">Rate</th>
+                          <th className="px-2 py-2 text-right font-semibold w-24">Amount</th>
+                          <th className="px-1 py-2 w-8"></th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {lineItems.map((row) => (
+                          <tr key={row.id} className="hover:bg-slate-50/60">
+                            <td className="px-1.5 py-1.5">
+                              <input
+                                type="text"
+                                value={row.description}
+                                onChange={(e) => handleUpdateRow(row.id, 'description', e.target.value)}
+                                placeholder="Item description"
+                                className="w-full px-2 py-1 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:border-[#243333]"
+                              />
+                            </td>
+                            <td className="px-1 py-1.5">
+                              <input
+                                type="text"
+                                value={row.hsnSac}
+                                onChange={(e) => handleUpdateRow(row.id, 'hsnSac', e.target.value)}
+                                placeholder="3923"
+                                className="w-full px-1.5 py-1 text-xs font-mono bg-white border border-slate-200 rounded-md focus:outline-none focus:border-[#243333]"
+                              />
+                            </td>
+                            <td className="px-1 py-1.5">
+                              <input
+                                type="text"
+                                value={row.packetsCount}
+                                onChange={(e) => handleUpdateRow(row.id, 'packetsCount', e.target.value)}
+                                placeholder="0"
+                                className="w-full px-1.5 py-1 text-right text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md focus:outline-none focus:border-[#243333]"
+                              />
+                            </td>
+                            <td className="px-1 py-1.5">
+                              <input
+                                type="number"
+                                step="0.01"
+                                value={row.qty || ''}
+                                onChange={(e) => handleUpdateRow(row.id, 'qty', e.target.value)}
+                                placeholder="0"
+                                className="w-full px-1.5 py-1 text-right text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md focus:outline-none focus:border-[#243333]"
+                              />
+                            </td>
+                            <td className="px-1 py-1.5">
+                              <input
+                                type="text"
+                                value={row.unit}
+                                onChange={(e) => handleUpdateRow(row.id, 'unit', e.target.value)}
+                                placeholder="KG"
+                                className="w-full px-1.5 py-1 text-xs font-mono uppercase bg-white border border-slate-200 rounded-md focus:outline-none focus:border-[#243333]"
+                              />
+                            </td>
+                            <td className="px-1 py-1.5">
+                              <input
+                                type="number"
+                                step="0.01"
+                                value={row.rate || ''}
+                                onChange={(e) => handleUpdateRow(row.id, 'rate', e.target.value)}
+                                placeholder="0"
+                                className="w-full px-1.5 py-1 text-right text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md focus:outline-none focus:border-[#243333]"
+                              />
+                            </td>
+                            <td className="px-1 py-1.5">
+                              <input
+                                type="number"
+                                step="0.01"
+                                value={row.amount || ''}
+                                onChange={(e) => handleUpdateRow(row.id, 'amount', e.target.value)}
+                                placeholder="0"
+                                className="w-full px-1.5 py-1 text-right text-xs font-mono font-medium tabular-nums bg-white border border-slate-200 rounded-md focus:outline-none focus:border-[#243333]"
+                              />
+                            </td>
+                            <td className="px-1 py-1.5 text-center">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteRow(row.id)}
+                                className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer"
+                                title="Remove row"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Compact optional packaging specs + stereo/dye */}
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-1">
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">Category</label>
                       <select
                         value={bagMaterial}
                         onChange={(e) => setBagMaterial(e.target.value as BagMaterialOption)}
-                        className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
+                        className="w-full px-2 py-1 text-xs bg-white border border-slate-200 rounded-md"
                       >
                         <option value="HM">HM-HDPE</option>
                         <option value="LDPE">LDPE</option>
                         <option value="BOPP">BOPP / PP</option>
                         <option value="Poly">Poly Roll</option>
-                        <option value="2L-Pouch">2L Laminated Pouch</option>
+                        <option value="2L-Pouch">2L Pouch</option>
                       </select>
                     </div>
-                  </div>
-
-                  {/* Unit Segmented Control */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-medium text-slate-600 mb-1">
-                        Bill Quantity Unit
-                      </label>
-                      <div className="grid grid-cols-4 gap-1 p-1 bg-slate-100 rounded-lg">
-                        {(
-                          [
-                            { id: 'kg', label: 'Kg' },
-                            { id: 'pcs', label: 'Nos' },
-                            { id: 'rolls', label: 'Rolls' },
-                            { id: 'bundles', label: 'Bundles' },
-                          ] as const
-                        ).map((u) => (
-                          <button
-                            key={u.id}
-                            type="button"
-                            onClick={() => setUnitOption(u.id)}
-                            className={`py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                              unitOption === u.id
-                                ? 'bg-white text-slate-900 shadow-2xs'
-                                : 'text-slate-600 hover:text-slate-900'
-                            }`}
-                          >
-                            {u.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600 mb-1">
-                        Conversion Factor (1 Kg = X Nos)
-                      </label>
-                      <input
-                        type="number"
-                        step="0.5"
-                        min="0.1"
-                        value={conversionFactor}
-                        onChange={(e) => setConversionFactor(Number(e.target.value) || 1)}
-                        className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Dimensions */}
-                  <div className="grid grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-[11px] text-slate-500 mb-1">Width (in)</label>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">Width (in)</label>
                       <input
                         type="text"
                         value={specWidth}
                         onChange={(e) => setSpecWidth(e.target.value)}
-                        className="w-full px-3 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
+                        placeholder="-"
+                        className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-200 rounded-md"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-slate-500 mb-1">Height (in)</label>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">Height (in)</label>
                       <input
                         type="text"
                         value={specHeight}
                         onChange={(e) => setSpecHeight(e.target.value)}
-                        className="w-full px-3 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
+                        placeholder="-"
+                        className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-200 rounded-md"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-slate-500 mb-1">Micron / Gauge</label>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">Micron</label>
                       <input
                         type="text"
                         value={specMicron}
                         onChange={(e) => setSpecMicron(e.target.value)}
-                        className="w-full px-3 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
+                        placeholder="-"
+                        className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-200 rounded-md"
+                      />
+                    </div>
+                    <div className="col-span-2 sm:col-span-1">
+                      <label className="block text-[10px] text-slate-500 mb-0.5">
+                        Stereo / Dye (₹)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={stereoDyeCharge || ''}
+                        onChange={(e) => {
+                          const d = Number(e.target.value) || 0;
+                          setStereoDyeCharge(d);
+                          recalcFromLineItems(lineItems, d, ledgerTier, gstMode);
+                        }}
+                        placeholder="0"
+                        className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md"
                       />
                     </div>
                   </div>
                 </div>
 
-                {/* Row 5: Financials & Tax Breakdown */}
-                <div className="space-y-3 pt-2 border-t border-slate-100">
-                  <div className="grid grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600 mb-1">
-                        Quantity ({unitOption.toUpperCase()})
-                      </label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={quantity}
-                        onChange={(e) => {
-                          const q = Number(e.target.value) || 0;
-                          setQuantity(q);
-                          recalcFromQtyRate(q, rate, stereoDyeCharge, ledgerTier, gstMode);
-                        }}
-                        className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600 mb-1">
-                        Rate (₹ / {unitOption})
-                      </label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={rate}
-                        onChange={(e) => {
-                          const r = Number(e.target.value) || 0;
-                          setRate(r);
-                          recalcFromQtyRate(quantity, r, stereoDyeCharge, ledgerTier, gstMode);
-                        }}
-                        className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600 mb-1">
-                        Stereo / Dye (₹)
-                      </label>
-                      <input
-                        type="number"
-                        value={stereoDyeCharge}
-                        onChange={(e) => {
-                          const d = Number(e.target.value) || 0;
-                          setStereoDyeCharge(d);
-                          recalcFromQtyRate(quantity, rate, d, ledgerTier, gstMode);
-                        }}
-                        className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
-                      />
-                    </div>
+                {/* Row 5: Tax Summary (IGST vs CGST+SGST + Round Off + Grand Total) */}
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-600 font-medium">Taxable Value</span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={taxableValue}
+                      onChange={(e) => {
+                        const sub = Number(e.target.value) || 0;
+                        applyTaxCalculation(sub, ledgerTier, gstMode);
+                      }}
+                      className="w-32 text-right px-2 py-1 font-mono tabular-nums text-xs bg-white border border-slate-200 rounded-md"
+                    />
                   </div>
 
-                  {/* Tax Breakdown */}
-                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-slate-600">Taxable Value</span>
-                      <input
-                        type="number"
-                        value={taxableValue}
-                        onChange={(e) => {
-                          const sub = Number(e.target.value) || 0;
-                          setTaxableValue(sub);
-                          if (ledgerTier === 'gst') {
-                            if (gstMode === 'inter') {
-                              setIgstAmount(Math.round(sub * 0.18));
-                              setCgstAmount(0);
-                              setSgstAmount(0);
-                            } else {
-                              const half = Math.round(sub * 0.09);
-                              setCgstAmount(half);
-                              setSgstAmount(half);
-                              setIgstAmount(0);
-                            }
-                          }
-                        }}
-                        className="w-32 text-right px-2 py-1 font-mono tabular-nums text-xs bg-white border border-slate-200 rounded-md"
-                      />
-                    </div>
-
-                    {ledgerTier === 'gst' && (
-                      <>
-                        <div className="flex items-center justify-between text-xs">
-                          <div className="flex items-center gap-2">
-                            <span className="text-slate-600">GST Split</span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const nextMode = gstMode === 'intra' ? 'inter' : 'intra';
-                                setGstMode(nextMode);
-                                recalcFromQtyRate(quantity, rate, stereoDyeCharge, 'gst', nextMode);
-                              }}
-                              className="text-[11px] font-medium text-[#C87D4B] hover:underline cursor-pointer"
-                            >
-                              {gstMode === 'intra' ? 'Switch to IGST (18%)' : 'Switch to CGST+SGST (9%+9%)'}
-                            </button>
-                          </div>
-                          <span className="font-mono tabular-nums text-slate-700">
-                            {formatCurrency(totalGst)}
+                  {ledgerTier === 'gst' && (
+                    <>
+                      <div className="flex items-center justify-between text-xs gap-2 flex-wrap">
+                        <div className="flex items-center gap-2">
+                          <span className="text-slate-600">
+                            {gstMode === 'inter'
+                              ? `IGST (18% · Inter-State vs GJ ${COMPANY_STATE_CODE})`
+                              : `CGST + SGST (9%+9% · Gujarat ${COMPANY_STATE_CODE})`}
                           </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextMode = gstMode === 'intra' ? 'inter' : 'intra';
+                              setGstMode(nextMode);
+                              applyTaxCalculation(taxableValue, 'gst', nextMode);
+                            }}
+                            className="text-[11px] font-medium text-[#C87D4B] hover:underline cursor-pointer"
+                          >
+                            {gstMode === 'intra' ? 'Switch to IGST' : 'Switch to CGST+SGST'}
+                          </button>
                         </div>
+                        <span className="font-mono tabular-nums text-slate-700 font-medium">
+                          {formatCurrency(totalGst)}
+                        </span>
+                      </div>
 
-                        {gstMode === 'intra' ? (
-                          <div className="grid grid-cols-2 gap-3 text-xs">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-slate-500">CGST (9%)</span>
-                              <input
-                                type="number"
-                                value={cgstAmount}
-                                onChange={(e) => setCgstAmount(Number(e.target.value) || 0)}
-                                className="w-24 text-right px-2 py-1 font-mono tabular-nums text-xs bg-white border border-slate-200 rounded-md"
-                              />
-                            </div>
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-slate-500">SGST (9%)</span>
-                              <input
-                                type="number"
-                                value={sgstAmount}
-                                onChange={(e) => setSgstAmount(Number(e.target.value) || 0)}
-                                className="w-24 text-right px-2 py-1 font-mono tabular-nums text-xs bg-white border border-slate-200 rounded-md"
-                              />
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="text-slate-500">IGST (18%)</span>
+                      {gstMode === 'intra' ? (
+                        <div className="grid grid-cols-2 gap-3 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-slate-500">CGST (9%)</span>
                             <input
                               type="number"
-                              value={igstAmount}
-                              onChange={(e) => setIgstAmount(Number(e.target.value) || 0)}
-                              className="w-28 text-right px-2 py-1 font-mono tabular-nums text-xs bg-white border border-slate-200 rounded-md"
+                              step="0.01"
+                              value={cgstAmount}
+                              onChange={(e) => setCgstAmount(Number(e.target.value) || 0)}
+                              className="w-24 text-right px-2 py-1 font-mono tabular-nums text-xs bg-white border border-slate-200 rounded-md"
                             />
                           </div>
-                        )}
-                      </>
-                    )}
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-slate-500">SGST (9%)</span>
+                            <input
+                              type="number"
+                              step="0.01"
+                              value={sgstAmount}
+                              onChange={(e) => setSgstAmount(Number(e.target.value) || 0)}
+                              className="w-24 text-right px-2 py-1 font-mono tabular-nums text-xs bg-white border border-slate-200 rounded-md"
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-slate-500">IGST (18%)</span>
+                          <input
+                            type="number"
+                            step="0.01"
+                            value={igstAmount}
+                            onChange={(e) => setIgstAmount(Number(e.target.value) || 0)}
+                            className="w-28 text-right px-2 py-1 font-mono tabular-nums text-xs bg-white border border-slate-200 rounded-md"
+                          />
+                        </div>
+                      )}
+                    </>
+                  )}
 
-                    <div className="pt-2 border-t border-slate-200 flex items-center justify-between">
-                      <span className="text-xs font-semibold text-slate-900">Grand Total</span>
-                      <span className="text-base font-bold font-mono tabular-nums text-slate-900">
-                        {formatCurrency(grandTotal)}
-                      </span>
-                    </div>
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-500">Round Off</span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={roundOff}
+                      onChange={(e) => setRoundOff(Number(e.target.value) || 0)}
+                      className="w-24 text-right px-2 py-1 font-mono tabular-nums text-xs bg-white border border-slate-200 rounded-md"
+                    />
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-200 flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-900">Grand Total</span>
+                    <span className="text-base font-bold font-mono tabular-nums text-slate-900">
+                      {formatCurrency(grandTotal)}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -1879,10 +2608,14 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                   <button
                     type="button"
                     onClick={handleApproveCurrent}
-                    disabled={!activeItem || isBatchApproving || (Boolean(activeDuplicateMatch) && !overrideDuplicate)}
+                    disabled={
+                      !activeItem ||
+                      isBatchApproving ||
+                      (Boolean(activeDuplicateMatch) && !overrideDuplicate)
+                    }
                     className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#243333] hover:bg-[#1A2626] rounded-lg transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
                   >
-                    <span>Approve & Next</span>
+                    <span>Approve &amp; Next</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 </div>

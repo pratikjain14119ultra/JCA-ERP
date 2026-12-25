@@ -1,5 +1,5 @@
-import { ExtractedBillData, Party, CatalogProduct, TaxType, UnitType } from '../types';
-import { extractBillDataFromSource, enhanceWithMasterParties, enhanceWithCatalogSpecs, parsePackagingSpecs, extractInvoiceFromText } from './billExtractorEngine';
+import { ExtractedBillData, Party, CatalogProduct } from '../types';
+import { extractBillDataFromSource, enhanceWithMasterParties, enhanceWithCatalogSpecs, extractInvoiceFromText, createBlankExtractedBill } from './billExtractorEngine';
 import * as XLSX from 'xlsx';
 
 export type DocumentQueueStatus = 'queued' | 'processing' | 'verified' | 'skipped';
@@ -103,7 +103,8 @@ function readFileAsDataUrl(file: File): Promise<string> {
 export async function parseSpreadsheetDocument(
   file: File,
   parties: Party[] = [],
-  catalog: CatalogProduct[] = []
+  catalog: CatalogProduct[] = [],
+  hintType: 'sales_bill' | 'purchase_bill' = 'purchase_bill'
 ): Promise<{ csvData?: { headers: string[]; rows: string[][] }; extracted: ExtractedBillData }> {
   const ext = file.name.split('.').pop()?.toLowerCase() || '';
 
@@ -112,10 +113,9 @@ export async function parseSpreadsheetDocument(
     const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
     const rows = lines.map((line) => line.split(',').map((c) => c.trim().replace(/^"|"$/g, '')));
     const headers = rows[0] || [];
-    const dataRows = rows.slice(1, 20); // first 20 rows for preview
+    const dataRows = rows.slice(1, 20);
 
-    // Extract invoice from text
-    const extracted = extractInvoiceFromText(text, 'sales_bill', file.name);
+    const extracted = extractInvoiceFromText(text, hintType, file.name);
     enhanceWithMasterParties(extracted, parties);
     enhanceWithCatalogSpecs(extracted, catalog);
 
@@ -124,7 +124,6 @@ export async function parseSpreadsheetDocument(
       extracted,
     };
   } else {
-    // XLSX or XLS
     const arrayBuffer = await file.arrayBuffer();
     const workbook = XLSX.read(arrayBuffer, { type: 'array' });
     const sheetName = workbook.SheetNames[0] || 'Sheet1';
@@ -135,7 +134,7 @@ export async function parseSpreadsheetDocument(
     const dataRows = rawRows.slice(1, 25).map((r) => r.map((c) => String(c ?? '')));
 
     const fullText = rawRows.map((r) => r.join(' ')).join('\n');
-    const extracted = extractInvoiceFromText(fullText, 'sales_bill', file.name);
+    const extracted = extractInvoiceFromText(fullText, hintType, file.name);
     enhanceWithMasterParties(extracted, parties);
     enhanceWithCatalogSpecs(extracted, catalog);
 
@@ -166,7 +165,7 @@ export async function extractSingleQueueItem(
   try {
     if (ext === 'csv' || ext === 'xlsx' || ext === 'xls') {
       if (item.file) {
-        const { csvData, extracted } = await parseSpreadsheetDocument(item.file, parties, catalog);
+        const { csvData, extracted } = await parseSpreadsheetDocument(item.file, parties, catalog, hintType);
         return {
           ...item,
           csvData,
@@ -206,22 +205,29 @@ export async function extractSingleQueueItem(
       };
     }
 
-    // Fallback if no raw File exists (e.g. resumed from lightweight session storage)
-    const fallback = extractInvoiceFromText(item.fileName, hintType, item.fileName);
-    enhanceWithMasterParties(fallback, parties);
+    // No raw File available (e.g. resumed session) — return clean blank form without guessing from filename
+    const blank = createBlankExtractedBill({
+      docTypeHint: hintType,
+      fileName: item.fileName,
+      fileType: item.fileType,
+      ocrError: 'Source file not attached. Please fill invoice fields manually.',
+    });
     return {
       ...item,
-      extractedData: fallback,
+      extractedData: blank,
       status: item.status === 'skipped' ? 'skipped' : 'queued',
     };
   } catch (err: any) {
     console.error(`[DocumentBatchManager] Extraction failed for ${item.fileName}:`, err);
-    // Provide a valid fallback so the user can still manually fill out and verify
-    const fallback = extractInvoiceFromText(item.fileName, hintType, item.fileName);
-    enhanceWithMasterParties(fallback, parties);
+    const blank = createBlankExtractedBill({
+      docTypeHint: hintType,
+      fileName: item.fileName,
+      fileType: item.fileType,
+      ocrError: err?.message || 'Auto-extraction failed. Please fill fields manually.',
+    });
     return {
       ...item,
-      extractedData: fallback,
+      extractedData: blank,
       error: err?.message || 'Auto-extraction failed. Please verify fields manually.',
       status: item.status === 'skipped' ? 'skipped' : 'queued',
     };

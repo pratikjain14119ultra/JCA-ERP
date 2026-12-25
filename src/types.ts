@@ -18,6 +18,8 @@ export interface LineItem {
   conversionFactor: number; // 1 buyUnit = X sellUnit (e.g. 1 kg = 20 pcs)
   
   // Material Specs for Packaging
+  hsnSac?: string; // e.g. "39232100"
+  packetsCount?: number; // Number of packets / bundles / rolls
   bagSize?: string; // e.g. "16x24x300", "7x9"
   micronGauge?: string; // e.g. "235", "300"
   materialType?: string; // e.g. "HM", "LD", "2L - Pouch"
@@ -177,8 +179,11 @@ export interface Party {
   email?: string;
   whatsappNumbers?: string; // e.g. "+91 98250 12345, +91 98980 11111" (Multiple allowed)
   gstin?: string;
+  stateCode?: string; // 2-digit GST state code e.g. "24" (Gujarat), "26" (Daman)
   address?: string; // Full official business / factory address
   city?: string;
+  bankAccount?: string; // Vendor/Party bank account number (used for Bank Statement matching)
+  ifscCode?: string; // Vendor/Party bank IFSC code
   qrCodeDetail?: string; // QR UPI ID or phone for Direct QR transfers
   preferredPaymentMode: PaymentMode;
   taxPreference: TaxType;
@@ -444,6 +449,12 @@ export interface ExtractedBillItem {
   sellRate: number;
   sellAmount: number;
   hsnCode?: string;
+  hsnSac?: string;
+  packetsCount?: number;
+  qty?: number;
+  unit?: string;
+  rate?: number;
+  amount?: number;
   isFromOldStock?: boolean;
 }
 
@@ -454,22 +465,38 @@ export interface ExtractedBillData {
   masterRefNo?: string;
   date: string; // YYYY-MM-DD
   dueDate: string; // YYYY-MM-DD
+  paymentTermsDays?: number;
   taxType: TaxType; // 'gst' | 'non_gst'
-  
+  isGstBill?: boolean;
+
+  // Tax Breakdown & Totals metadata
+  taxableValue?: number;
+  cgstAmount?: number;
+  sgstAmount?: number;
+  igstAmount?: number;
+  roundOff?: number;
+  grandTotal?: number;
+
   // Party info
   customerId?: string;
   customerName: string;
   customerGstin?: string;
+  customerStateCode?: string;
   customerCity?: string;
   customerAddress?: string;
   customerPhone?: string;
+  buyerGstin?: string;
+  buyerStateCode?: string;
 
   manufacturerId?: string;
   manufacturerName: string;
   manufacturerGstin?: string;
+  manufacturerStateCode?: string;
   manufacturerCity?: string;
   manufacturerAddress?: string;
   manufacturerPhone?: string;
+  vendorBankAccount?: string;
+  vendorIfsc?: string;
 
   // Dispatch / Transport
   transportName?: string;
@@ -509,7 +536,9 @@ export interface ExtractedBillData {
   previewUrl?: string;
   fileType?: string;
   extractedAt: string;
-  extractionEngine?: 'gemini-4-hydrogen' | 'gemini-3.7-flash' | 'local-ocr-rule';
+  extractionEngine?: 'gemini-2.5-flash' | 'gemini-3.5-flash-lite' | 'gemini-4-hydrogen' | 'gemini-3.7-flash' | 'local-ocr-rule' | 'manual';
+  ocrKeyMissing?: boolean;
+  ocrError?: string;
   validationWarnings?: string[];
   rawExtractedText?: string;
 }
