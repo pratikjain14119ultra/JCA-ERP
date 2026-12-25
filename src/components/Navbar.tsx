@@ -170,11 +170,11 @@ const PAGE_TITLES: Record<ActiveTab, string> = {
   challans: 'Delivery Challans',
   notes: 'Credit & Debit Notes',
   'expenses-ca': 'Purchase & Expense',
-  artworks: 'Packaging Artworks',
+  artworks: 'Design Files & Assets',
   'bank-reconciliation': 'Bank Reconciliation',
   'bank-importer': 'Bank Statement Import',
   importer: 'Bulk Excel Importer',
-  converter: 'Unit & Micron Converter',
+  converter: 'Unit Converter',
   'invoice-designer': 'Invoice Designer',
   'offline-sync': 'Sync & Data Status',
   'sqlite-costing': 'SQLite Costing Engine',
@@ -549,7 +549,7 @@ export const Navbar: React.FC<Props> = ({
                   className="w-full px-3.5 py-2 text-left hover:bg-slate-50 flex items-center gap-2.5 cursor-pointer"
                 >
                   <Scale className="w-3.5 h-3.5 text-slate-400" />
-                  <span>Bag Price Calculator</span>
+                  <span>Cost & Margin Calculator</span>
                 </button>
                 <button
                   type="button"

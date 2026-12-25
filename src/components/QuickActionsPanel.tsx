@@ -201,9 +201,9 @@ export const MASTER_ACTION_CATALOG: QuickActionDef[] = [
   },
   {
     id: 'bag_calculator',
-    title: 'Bag Price Calculator',
-    subtitle: 'Compute weight, micron gauge & cost',
-    tooltipExplanation: 'Calculate plastic bag unit weight, gauge thickness in microns, raw polymer rates, and pricing per 1,000 bags.',
+    title: 'Cost & Margin Calculator',
+    subtitle: 'Compute cost, overhead, margin & GST',
+    tooltipExplanation: 'Calculate unit cost, weight, overhead expenses, target margin %, and GST selling price for any product.',
     category: 'Tools & Copilot',
     icon: Calculator,
     colorClass: 'bg-amber-600 hover:bg-amber-500 text-white shadow-amber-200',

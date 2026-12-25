@@ -62,7 +62,7 @@ export const UpdateUtilityModal: React.FC<Props> = ({
   const [downloadProgress, setDownloadProgress] = useState<number>(0);
   const [downloadSpeed, setDownloadSpeed] = useState<string>('2.4 MB/s');
   const [downloadedBytes, setDownloadedBytes] = useState<string>('42.8 MB / 85.6 MB');
-  const [targetVersion, setTargetVersion] = useState<string>('v2.5.1');
+  const [targetVersion, setTargetVersion] = useState<string>('v2.5.2');
   const [updateNotes, setUpdateNotes] = useState<string[]>([]);
 
   // Migration State
@@ -104,7 +104,7 @@ export const UpdateUtilityModal: React.FC<Props> = ({
     setUpdateStatus('checking');
     setTimeout(() => {
       setUpdateStatus('downloading');
-      setTargetVersion('v2.5.1');
+      setTargetVersion('v2.5.2');
       setUpdateNotes([
         'Zero Data-Loss SQLite persistent storage outside application folder (userData).',
         'Enterprise Invoice Designer with A4 & A5 layout print media query isolation.',
@@ -257,7 +257,7 @@ export const UpdateUtilityModal: React.FC<Props> = ({
                     <Download className="w-6 h-6" />
                   </div>
                   <div>
-                    <h4 className="font-black text-slate-800 text-sm">Installed Version: v2.5.1</h4>
+                    <h4 className="font-black text-slate-800 text-sm">Installed Version: v2.5.2</h4>
                     <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
                       Click below to check for the latest verified release on the Jainam ERP update server.
                     </p>

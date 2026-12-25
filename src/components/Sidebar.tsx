@@ -326,7 +326,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         },
         {
           id: 'artworks',
-          label: 'Packaging Artworks & Dyes',
+          label: 'Design Files & Assets',
           tab: 'artworks',
           icon: Layers,
         },
@@ -338,13 +338,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       items: [
         {
           id: 'calculator',
-          label: 'Bag Weight & Price Calc',
+          label: 'Cost & Margin Calculator',
           icon: Scale,
           action: onOpenBagCalculator,
         },
         {
           id: 'converter',
-          label: 'Unit & Micron Converter',
+          label: 'Unit Converter',
           tab: 'converter',
           icon: Boxes,
         },
@@ -439,17 +439,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
           isMobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         }`}
       >
-        {/* Top Header: Brand & Identity */}
-        <div className="h-14 px-4 flex items-center justify-between border-b border-white/5 bg-[#182222] shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <JainamErpLogo size="sm" showText={!isCollapsed} showSubtitle={!isCollapsed} theme="dark" />
+        {/* Top Header: Centered Cube Logo Only */}
+        <div className="relative h-14 px-3 flex items-center justify-center border-b border-white/5 bg-[#182222] shrink-0">
+          <div className="flex items-center justify-center">
+            <JainamErpLogo
+              size={isCollapsed ? 32 : 36}
+              showText={false}
+              showSubtitle={false}
+              variant="icon-only"
+              theme="dark"
+            />
           </div>
 
           {/* Desktop Collapse Toggle */}
           <button
             type="button"
             onClick={onToggleCollapse}
-            className="hidden lg:flex p-1.5 text-[#D8DCDD]/70 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer"
+            className="hidden lg:flex absolute right-2.5 p-1.5 text-[#D8DCDD]/70 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer"
             title={isCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
           >
             {isCollapsed ? (
@@ -590,7 +596,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="px-3 py-2.5 border-t border-white/5 bg-[#182222] shrink-0">
           {!isCollapsed ? (
             <div className="flex items-center justify-between text-[11px] text-[#D8DCDD]/60">
-              <span className="font-mono tracking-tight">v2.5.1</span>
+              <span className="font-mono tracking-tight">v2.5.2</span>
               <div className="flex items-center gap-1">
                 <button
                   type="button"

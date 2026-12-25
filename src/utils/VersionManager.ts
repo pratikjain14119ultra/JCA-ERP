@@ -14,7 +14,7 @@ export interface VersionInfo {
   forceUpdate?: boolean;
 }
 
-export const CURRENT_APP_VERSION = '2.5.1';
+export const CURRENT_APP_VERSION = '2.5.2';
 export const DEFAULT_MANIFEST_URL = 'https://updates.jainamerp.com/releases/version.json';
 
 /** Compare two semver strings (e.g., "2.5.1" vs "2.5.0"). Returns 1 if v1 > v2, -1 if v1 < v2, 0 if equal */
@@ -34,7 +34,7 @@ export function compareVersions(v1: string, v2: string): number {
 
 /** Simulated mock remote version info for offline testing / demonstration */
 export const MOCK_REMOTE_VERSION_INFO: VersionInfo = {
-  version: '2.5.1',
+  version: '2.5.2',
   releaseDate: '2026-08-04',
   releaseNotes: [
     '⚡ Enhanced Low Stock Alert Widget with customizable threshold limiters',
@@ -76,8 +76,8 @@ export const MOCK_REMOTE_VERSION_INFO: VersionInfo = {
       ],
     },
   ],
-  downloadUrl: 'https://updates.jainamerp.com/releases/JainamERP_Setup_v2.5.1.exe',
-  patchUrl: 'https://updates.jainamerp.com/releases/patch-v2.5.1.json',
+  downloadUrl: 'https://updates.jainamerp.com/releases/JainamERP_Setup_v2.5.2.exe',
+  patchUrl: 'https://updates.jainamerp.com/releases/patch-v2.5.2.json',
   forceUpdate: false,
 };
 

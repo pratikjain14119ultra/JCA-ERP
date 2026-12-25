@@ -139,9 +139,9 @@ export const ArtworkManager: React.FC<Props> = ({
                 <FolderOpen className="w-6 h-6" />
               </span>
               <div>
-                <h2 className="text-xl font-bold tracking-tight">Artwork & CDR Folder Organizer</h2>
+                <h2 className="text-xl font-bold tracking-tight">Design Files &amp; Assets</h2>
                 <p className="text-xs text-slate-300 mt-0.5">
-                  Organize computer CDR files, Stereo Dye Codes (P-1, P-21), Gauge Micron specs & bag sizes
+                  Organize client design files, CAD/CDR folders, spec codes, brand assets &amp; local directory links
                 </p>
               </div>
             </div>

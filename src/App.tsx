@@ -74,12 +74,11 @@ import { useStartupIntegrityCheck } from './hooks/useStartupIntegrityCheck';
 import { initDatabase } from './utils/database';
 import { loadErpStateFromDisk, saveErpStateToDisk } from './utils/persistenceEngine';
 import { getStoredGoLiveDate, saveGoLiveDate } from './utils/goLiveUtils';
+import { isNonGstVaultBill } from './utils/formatters';
 
 function serializeBillsForStorage(billsList: Bill[], pin: string): any[] {
   return billsList.map((b) => {
-    const isVault = Boolean(
-      b.isNonGstVault || b.customerTaxType === 'non_gst' || b.manufacturerTaxType === 'non_gst'
-    );
+    const isVault = isNonGstVaultBill(b);
     if (isVault) {
       return {
         id: b.id,
@@ -994,9 +993,9 @@ export default function App() {
     localStorage.setItem('jainam_nongst_pin', nonGstPin);
   }, [nonGstPin]);
 
-  // Filter visible bills based on Non-GST Vault state & active Series switcher
+  // Filter visible bills strictly based on Stealth Vault state & active 3-Series switcher
   const visibleBills = bills.filter((b) => {
-    const isVault = b.customerTaxType === 'non_gst' || b.manufacturerTaxType === 'non_gst' || Boolean(b.isNonGstVault);
+    const isVault = isNonGstVaultBill(b);
     if (!isNonGstUnlocked) {
       return !isVault;
     }

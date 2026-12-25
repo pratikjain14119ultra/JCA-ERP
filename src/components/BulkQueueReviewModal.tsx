@@ -548,12 +548,15 @@ export const BulkQueueReviewModal: React.FC<Props> = ({
         ? selectedParty?.city || activeItem.extractedData?.manufacturerCity || ''
         : activeItem.extractedData?.manufacturerCity || '';
 
+    const isPurchaseDoc = docType === 'purchase_bill';
+    const resolvedBillNo = billNumber || (isPurchaseDoc ? `PUR-${Date.now().toString().slice(-4)}` : defaultGeneratedBillNo);
+
     // Construct full ERP Bill
     const newBill: Bill = {
       id: `bill-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      masterRefNo: nextNumbers.masterRefNo,
+      masterRefNo: isPurchaseDoc ? resolvedBillNo : nextNumbers.masterRefNo,
       isNonGstVault: taxType === 'non_gst',
-      billNumber: billNumber || defaultGeneratedBillNo,
+      billNumber: resolvedBillNo,
       date: billDate,
       dueDate: dueDate,
       customerId,

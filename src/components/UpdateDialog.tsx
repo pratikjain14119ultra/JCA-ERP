@@ -116,7 +116,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
         const desktopRes = await window.electronAPI.checkForUpdates();
         if (desktopRes && desktopRes.hasUpdate) {
           const currentVer = desktopRes.currentVersion || CURRENT_APP_VERSION;
-          const latestVer = desktopRes.version || '2.5.1';
+          const latestVer = desktopRes.version || '2.5.2';
           setUpdateInfo({
             hasUpdate: true,
             latest: {
@@ -235,7 +235,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
   }, []);
 
   const handleRestartNow = async () => {
-    const targetVersion = updateInfo?.latest?.version || '2.5.1';
+    const targetVersion = updateInfo?.latest?.version || '2.5.2';
     if (onNotify) onNotify(`Restarting to apply Jainam ERP v${targetVersion}...`);
 
     if (window.electronAPI) {
@@ -270,7 +270,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
   };
 
   const currentVer = updateInfo?.current || CURRENT_APP_VERSION;
-  const latestVer = updateInfo?.latest?.version || '2.5.1';
+  const latestVer = updateInfo?.latest?.version || '2.5.2';
 
   return (
     <>

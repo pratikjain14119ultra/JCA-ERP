@@ -49,7 +49,7 @@ export const UpdateStatusBar: React.FC<UpdateStatusBarProps> = ({ onNotify, clas
       if (window.electronAPI && window.electronAPI.checkForUpdates) {
         const desktopRes = await window.electronAPI.checkForUpdates();
         if (desktopRes && desktopRes.hasUpdate) {
-          setLatestVersion(desktopRes.version || '2.5.1');
+          setLatestVersion(desktopRes.version || '2.5.2');
           setCurrentVersion(desktopRes.currentVersion || CURRENT_APP_VERSION);
           setStatus('downloading');
 

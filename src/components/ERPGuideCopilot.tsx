@@ -106,7 +106,7 @@ export const ERPGuideCopilot: React.FC<ERPGuideCopilotProps> = ({
       actions: [
         { id: 'a1', label: '🚀 Create New Bill', description: 'Open invoicing form', iconName: 'Plus', actionType: 'modal', target: 'new_bill' },
         { id: 'a2', label: '📊 View Weekly Chart', description: 'See sales vs expenses', iconName: 'LayoutDashboard', actionType: 'navigate', target: 'dashboard' },
-        { id: 'a3', label: '🧮 Bag Price Calculator', description: 'Compute microns & pricing', iconName: 'Scale', actionType: 'modal', target: 'bag_calculator' },
+        { id: 'a3', label: 'Cost & Margin Calculator', description: 'Compute cost, margin & GST', iconName: 'Scale', actionType: 'modal', target: 'bag_calculator' },
       ],
     },
   ]);
@@ -196,7 +196,7 @@ export const ERPGuideCopilot: React.FC<ERPGuideCopilotProps> = ({
       else if (target === 'expenses-ca') { label = '💰 CA & Expense Hub'; icon = 'Calculator'; }
       else if (target === 'sqlite-costing') { label = '🗄️ SQLite Engine'; icon = 'Database'; }
       else if (target === 'new_bill') { label = '🚀 Create New Bill'; icon = 'Plus'; }
-      else if (target === 'bag_calculator') { label = '🧮 Bag Price Calculator'; icon = 'Scale'; }
+      else if (target === 'bag_calculator') { label = 'Cost & Margin Calculator'; icon = 'Scale'; }
       else if (target === 'bulk_whatsapp') { label = '💬 Broadcast WhatsApp'; icon = 'MessageSquare'; }
       else if (target === 'non_gst_vault') { label = '🔒 Stealth Vault (Ctrl+G)'; icon = 'Lock'; }
       else if (target === 'backup_settings') { label = '☁️ Backup Settings'; icon = 'CloudUpload'; }

@@ -370,7 +370,7 @@ export const BackupSettingsModal: React.FC<Props> = ({
     const jsonStr = JSON.stringify(
       {
         appName: 'Jainam ERP (by JCA Services)',
-        version: '2.5.1',
+        version: '2.5.2',
         snapshotId: snap.id,
         exportDate: snap.timestamp,
         triggerReason: snap.triggerReason,

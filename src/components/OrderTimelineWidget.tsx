@@ -249,7 +249,7 @@ export const OrderTimelineWidget: React.FC<Props> = ({
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-all cursor-pointer"
             >
               <FileCode className="w-4 h-4 text-purple-600" />
-              <span>Artwork Vault</span>
+              <span>Design Files &amp; Assets</span>
             </button>
           )}
         </div>

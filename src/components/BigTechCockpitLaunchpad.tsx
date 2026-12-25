@@ -507,7 +507,7 @@ export const BigTechCockpitLaunchpad: React.FC<BigTechCockpitLaunchpadProps> = (
             className="px-2.5 py-1 text-xs font-bold rounded-lg bg-white hover:bg-[#FAF4EB] text-slate-700 border border-[#E0D7CA] transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
           >
             <Layers className="w-3.5 h-3.5 text-amber-600" />
-            <span>Artworks & Dyes</span>
+            <span>Design Files & Assets</span>
           </button>
 
           <button

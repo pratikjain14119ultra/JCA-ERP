@@ -768,7 +768,7 @@ export const Dashboard: React.FC<Props> = ({
                 >
                   <span className="flex items-center gap-2.5 text-xs font-medium text-slate-700">
                     <Scale className="w-4 h-4 text-slate-400" />
-                    Bag Weight & Rate Calculator
+                    Cost & Margin Calculator
                   </span>
                   <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
                 </button>

@@ -1,571 +1,356 @@
-import React, { useState } from 'react';
-import {
-  Calculator,
-  ArrowRightLeft,
-  RefreshCw,
-  Layers,
-  Scale,
-  Sparkles,
-  Zap,
-  Info,
-  Package,
-  CheckCircle2,
-  Sliders,
-  DollarSign,
-  TrendingUp,
-  FileSpreadsheet,
-} from 'lucide-react';
-import { formatCurrency, formatNumber } from '../utils/formatters';
+import React, { useState, useMemo } from 'react';
+import { ArrowRightLeft, Copy, Check, RotateCcw } from 'lucide-react';
 
-interface PolymerDensity {
-  id: string;
-  name: string;
-  density: number; // in g/cm3
-  defaultGauge: number;
-  description: string;
+type UnitKey = 'kg' | 'gram' | 'nos' | 'pcs' | 'box' | 'roll' | 'meter' | 'liter';
+
+interface UnitMeta {
+  key: UnitKey;
+  label: string;
+  group: 'weight' | 'count' | 'length' | 'volume';
+  short: string;
 }
 
-const POLYMER_MATERIALS: PolymerDensity[] = [
-  {
-    id: 'ldpe',
-    name: 'LDPE / LLDPE (Low Density)',
-    density: 0.92,
-    defaultGauge: 300,
-    description: 'Flexible, high impact strength, standard printed carry bags & liner pouches',
-  },
-  {
-    id: 'hdpe',
-    name: 'HM-HDPE (High Molecular)',
-    density: 0.95,
-    defaultGauge: 120,
-    description: 'High tensile strength, crinkly texture, thin grocery bags & trash liners',
-  },
-  {
-    id: 'pp',
-    name: 'PP (Polypropylene)',
-    density: 0.9,
-    defaultGauge: 160,
-    description: 'High gloss, crystal clear packaging for garments, textiles & confectionery',
-  },
-  {
-    id: 'bopp',
-    name: 'BOPP (Biaxially Oriented PP)',
-    density: 0.91,
-    defaultGauge: 100,
-    description: 'Reverse printed laminate film pouches, barrier packaging',
-  },
-  {
-    id: 'bio',
-    name: 'Compostable PLA / PBAT',
-    density: 1.25,
-    defaultGauge: 200,
-    description: 'Certified biodegradable organic polymer compound bags',
-  },
+const UNITS: UnitMeta[] = [
+  { key: 'kg', label: 'Kilogram (Kg)', group: 'weight', short: 'Kg' },
+  { key: 'gram', label: 'Gram (g)', group: 'weight', short: 'g' },
+  { key: 'nos', label: 'Numbers (Nos)', group: 'count', short: 'Nos' },
+  { key: 'pcs', label: 'Pieces (Pcs)', group: 'count', short: 'Pcs' },
+  { key: 'box', label: 'Box / Carton', group: 'count', short: 'Box' },
+  { key: 'roll', label: 'Roll / Reel', group: 'count', short: 'Roll' },
+  { key: 'meter', label: 'Meter (m)', group: 'length', short: 'm' },
+  { key: 'liter', label: 'Liter (L)', group: 'volume', short: 'L' },
 ];
 
 export const UnitConverter: React.FC = () => {
-  // Packaging Conversion State
-  const [selectedMaterialId, setSelectedMaterialId] = useState<string>('ldpe');
-  const [customDensity, setCustomDensity] = useState<number>(0.92);
-  const [bagWidth, setBagWidth] = useState<number>(12); // inches
-  const [bagLength, setBagLength] = useState<number>(18); // inches
-  const [bagGusset, setBagGusset] = useState<number>(0); // inches (side/bottom)
-  const [bagGauge, setBagGauge] = useState<number>(300); // 300 Gauge
-  const [bagMicron, setBagMicron] = useState<number>(75); // 75 Micron
-  const [bagType, setBagType] = useState<'flat' | 'gusseted' | 'd_cut'>('flat');
+  const [inputValue, setInputValue] = useState<string>('1');
+  const [fromUnit, setFromUnit] = useState<UnitKey>('kg');
+  const [toUnit, setToUnit] = useState<UnitKey>('gram');
+  const [copied, setCopied] = useState(false);
 
-  // Converter input values
-  const [inputWeightKg, setInputWeightKg] = useState<number>(100);
-  const [inputTargetPcs, setInputTargetPcs] = useState<number>(5000);
+  // Configurable business conversion factors (editable for any industry!)
+  const [gramsPerPc, setGramsPerPc] = useState<string>('25'); // 1 Pc/Nos = X Grams
+  const [pcsPerBox, setPcsPerBox] = useState<string>('100'); // 1 Box = X Pcs
+  const [metersPerRoll, setMetersPerRoll] = useState<string>('500'); // 1 Roll = X Meters
+  const [gramsPerRoll, setGramsPerRoll] = useState<string>('10000'); // 1 Roll = X Grams
+  const [gramsPerMeter, setGramsPerMeter] = useState<string>('20'); // 1 Meter = X Grams
+  const [densityKgPerLiter, setDensityKgPerLiter] = useState<string>('1'); // 1 Liter = X Kg
 
-  // Costing inputs
-  const [rmRatePerKg, setRmRatePerKg] = useState<number>(185);
-  const [printingPer1000, setPrintingPer1000] = useState<number>(650);
-  const [wastagePercent, setWastagePercent] = useState<number>(3);
+  // Optional sheet/film thickness quick converter
+  const [micronInput, setMicronInput] = useState<string>('75');
+  const [gaugeInput, setGaugeInput] = useState<string>('300');
 
-  // Dispatched Gauge Reverse Verification
-  const [dispatchedKg, setDispatchedKg] = useState<number>(113.5);
-  const [dispatchedPcs, setDispatchedPcs] = useState<number>(5040);
+  const factors = useMemo(() => {
+    const gPc = Math.max(0.0001, parseFloat(gramsPerPc) || 1);
+    const pBox = Math.max(0.0001, parseFloat(pcsPerBox) || 1);
+    const mRoll = Math.max(0.0001, parseFloat(metersPerRoll) || 1);
+    const gRoll = Math.max(0.0001, parseFloat(gramsPerRoll) || 1);
+    const gMeter = Math.max(0.0001, parseFloat(gramsPerMeter) || 1);
+    const dKgL = Math.max(0.0001, parseFloat(densityKgPerLiter) || 1);
 
-  // Active density
-  const currentMaterial = POLYMER_MATERIALS.find((m) => m.id === selectedMaterialId) || POLYMER_MATERIALS[0];
-  const activeDensity = selectedMaterialId === 'custom' ? customDensity : currentMaterial.density;
+    // Express every unit in grams as the universal bridge
+    const toGrams: Record<UnitKey, number> = {
+      gram: 1,
+      kg: 1000,
+      nos: gPc,
+      pcs: gPc,
+      box: gPc * pBox,
+      roll: gRoll,
+      meter: gMeter,
+      liter: dKgL * 1000,
+    };
 
-  // Handle Gauge change ➔ update Micron
-  const handleGaugeChange = (val: number) => {
-    setBagGauge(val);
-    setBagMicron(parseFloat((val / 4).toFixed(2)));
+    return { toGrams, gPc, pBox, mRoll, gRoll, gMeter, dKgL };
+  }, [gramsPerPc, pcsPerBox, metersPerRoll, gramsPerRoll, gramsPerMeter, densityKgPerLiter]);
+
+  const numericValue = Math.max(0, parseFloat(inputValue) || 0);
+
+  const convert = (val: number, src: UnitKey, dst: UnitKey): number => {
+    if (src === dst) return val;
+    if ((src === 'nos' && dst === 'pcs') || (src === 'pcs' && dst === 'nos')) return val;
+    if (src === 'roll' && dst === 'meter') return val * factors.mRoll;
+    if (src === 'meter' && dst === 'roll') return val / factors.mRoll;
+    const grams = val * factors.toGrams[src];
+    return grams / factors.toGrams[dst];
   };
 
-  // Handle Micron change ➔ update Gauge
-  const handleMicronChange = (val: number) => {
-    setBagMicron(val);
-    setBagGauge(Math.round(val * 4));
+  const result = convert(numericValue, fromUnit, toUnit);
+  const fromMeta = UNITS.find((u) => u.key === fromUnit) || UNITS[0];
+  const toMeta = UNITS.find((u) => u.key === toUnit) || UNITS[1];
+
+  const handleSwap = () => {
+    setFromUnit(toUnit);
+    setToUnit(fromUnit);
   };
 
-  // Single Bag Weight Calculation (Accurate Polymer Physics Formula):
-  // Total Width Area = Width + (Gusset * 2 for 4 sides or Gusset * 1 depending on gusset type)
-  // Single bag area (sq inches) = (Width + bagGusset) * bagLength * 2 (both front and back layers)
-  // Sq inches to Sq cm = areaInches * 6.4516
-  // Thickness in cm = (Micron / 10000)
-  // Volume in cm3 = Area in cm2 * Thickness in cm
-  // Weight in grams = Volume in cm3 * Density (g/cm3)
-  const totalWidthInches = bagWidth + (bagGusset > 0 ? bagGusset : 0);
-  const singleBagAreaSqCm = totalWidthInches * bagLength * 2 * 6.4516;
-  const thicknessCm = bagMicron / 10000;
-  const singleBagWeightGrams = Math.max(0.001, singleBagAreaSqCm * thicknessCm * activeDensity);
+  const handleCopy = () => {
+    const formatted = `${numericValue} ${fromMeta.short} = ${Number(result.toFixed(4))} ${toMeta.short}`;
+    navigator.clipboard.writeText(formatted);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
 
-  // Pcs per 1 Kg
-  const pcsPerKg = Math.max(0.1, 1000 / singleBagWeightGrams);
+  const handleReset = () => {
+    setInputValue('1');
+    setFromUnit('kg');
+    setToUnit('gram');
+    setGramsPerPc('25');
+    setPcsPerBox('100');
+    setMetersPerRoll('500');
+    setGramsPerRoll('10000');
+    setGramsPerMeter('20');
+    setDensityKgPerLiter('1');
+  };
 
-  // Dynamic Conversions
-  const calculatedPcsFromKg = Math.round(inputWeightKg * pcsPerKg);
-  const calculatedKgFromPcs = parseFloat(((inputTargetPcs * singleBagWeightGrams) / 1000).toFixed(3));
-
-  // 1000 Bags Weight in Kg
-  const weightPer1000BagsKg = parseFloat(((singleBagWeightGrams * 1000) / 1000).toFixed(4));
-
-  // Costing calculations
-  const rawMaterialCost1000 = weightPer1000BagsKg * rmRatePerKg;
-  const subtotalCost1000 = rawMaterialCost1000 + printingPer1000;
-  const basicCost1000WithWastage = subtotalCost1000 * (1 + wastagePercent / 100);
-  const costPerSingleBag = basicCost1000WithWastage / 1000;
-  const totalCostForTargetPcs = inputTargetPcs * costPerSingleBag;
-  const totalCostWithGst18 = totalCostForTargetPcs * 1.18;
-
-  // Dispatched Gauge Reverse Calculation
-  const dispatchTotalGrams = dispatchedKg * 1000;
-  const actualGramsPerPc = dispatchedPcs > 0 ? dispatchTotalGrams / dispatchedPcs : 0;
-  const calculatedActualGauge =
-    bagWidth > 0 && bagLength > 0
-      ? (actualGramsPerPc * 3300) / (totalWidthInches * bagLength)
-      : 0;
-  const calculatedActualMicron = calculatedActualGauge / 4;
-
-  const loadPreset = (preset: {
-    materialId: string;
-    width: number;
-    length: number;
-    gusset: number;
-    gauge: number;
-    rmRate: number;
-    printRate: number;
-  }) => {
-    setSelectedMaterialId(preset.materialId);
-    setBagWidth(preset.width);
-    setBagLength(preset.length);
-    setBagGusset(preset.gusset);
-    handleGaugeChange(preset.gauge);
-    setRmRatePerKg(preset.rmRate);
-    setPrintingPer1000(preset.printRate);
+  const formatOut = (n: number): string => {
+    if (!isFinite(n)) return '0';
+    if (Math.abs(n) >= 1000) return n.toLocaleString('en-IN', { maximumFractionDigits: 3 });
+    return Number(n.toFixed(4)).toString();
   };
 
   return (
-    <div className="space-y-6 pb-12 max-w-7xl mx-auto">
-      {/* Header Banner */}
-      <div className="bg-slate-900 text-white p-6 rounded-3xl border border-slate-800 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-4">
+    <div className="space-y-6 pb-12 max-w-5xl mx-auto">
+      {/* Header */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-3.5">
-          <div className="p-3.5 bg-indigo-600/30 border border-indigo-400/40 text-indigo-300 rounded-2xl">
-            <Calculator className="w-7 h-7" />
+          <div className="w-11 h-11 rounded-xl bg-[#243333] text-white flex items-center justify-center shrink-0">
+            <ArrowRightLeft className="w-5 h-5" />
           </div>
           <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-xl font-black text-white tracking-tight">
-                Flexible Packaging Conversion & Polymer Weight Engine
-              </h2>
-              <span className="text-[10px] bg-emerald-500/20 text-emerald-300 font-mono px-2.5 py-0.5 rounded-full border border-emerald-500/30 font-black">
-                Kg ↔ Pcs by Micron/Gauge
-              </span>
-            </div>
-            <p className="text-xs text-slate-300 mt-1">
-              Dynamic conversion between kilograms and pieces based on polymer density, gauge thickness, and bag dimensions.
+            <h2 className="text-lg font-semibold text-slate-900 tracking-tight">
+              Unit Converter
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Convert between Kg, Gram, Nos, Pcs, Box, Roll, Meter &amp; Liter with custom item factors
             </p>
           </div>
         </div>
+        <button
+          type="button"
+          onClick={handleReset}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer self-start sm:self-auto"
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+          <span>Reset Defaults</span>
+        </button>
+      </div>
 
-        {/* Quick Industry Presets */}
-        <div className="flex items-center gap-2 flex-wrap">
+      {/* Main Converter Card */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-2xs space-y-5">
+        <div className="grid grid-cols-1 md:grid-cols-11 gap-3 items-end">
+          <div className="md:col-span-3">
+            <label className="block text-xs font-medium text-slate-600 mb-1.5">Value</label>
+            <input
+              type="number"
+              step="0.001"
+              value={inputValue}
+              onChange={(e) => setInputValue(e.target.value)}
+              className="w-full px-3.5 py-2.5 text-base font-mono font-semibold tabular-nums bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-[#243333]"
+            />
+          </div>
+
+          <div className="md:col-span-3">
+            <label className="block text-xs font-medium text-slate-600 mb-1.5">From Unit</label>
+            <select
+              value={fromUnit}
+              onChange={(e) => setFromUnit(e.target.value as UnitKey)}
+              className="w-full px-3 py-2.5 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-[#243333]"
+            >
+              {UNITS.map((u) => (
+                <option key={u.key} value={u.key}>
+                  {u.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="md:col-span-1 flex justify-center">
+            <button
+              type="button"
+              onClick={handleSwap}
+              className="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors cursor-pointer"
+              title="Swap units"
+              aria-label="Swap units"
+            >
+              <ArrowRightLeft className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="md:col-span-4">
+            <label className="block text-xs font-medium text-slate-600 mb-1.5">To Unit</label>
+            <select
+              value={toUnit}
+              onChange={(e) => setToUnit(e.target.value as UnitKey)}
+              className="w-full px-3 py-2.5 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-[#243333]"
+            >
+              {UNITS.map((u) => (
+                <option key={u.key} value={u.key}>
+                  {u.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* Highlighted Output */}
+        <div className="p-5 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <span className="text-xs text-slate-500 block">Converted Result</span>
+            <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-0.5">
+              {formatOut(numericValue)} {fromMeta.short}{' '}
+              <span className="text-slate-400 font-normal">=</span>{' '}
+              <span className="text-[#C87D4B]">{formatOut(result)}</span> {toMeta.short}
+            </div>
+          </div>
           <button
             type="button"
-            onClick={() =>
-              loadPreset({
-                materialId: 'ldpe',
-                width: 12,
-                length: 18,
-                gusset: 0,
-                gauge: 300,
-                rmRate: 185,
-                printRate: 650,
-              })
-            }
-            className="px-3 py-1.5 bg-indigo-950/80 hover:bg-indigo-900 text-indigo-200 border border-indigo-800 rounded-xl text-xs font-bold transition-all cursor-pointer"
+            onClick={handleCopy}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#243333] hover:bg-[#1A2626] rounded-lg cursor-pointer self-start sm:self-auto"
           >
-            12×18" LDPE (300G)
+            {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+            <span>{copied ? 'Copied' : 'Copy'}</span>
           </button>
-          <button
-            type="button"
-            onClick={() =>
-              loadPreset({
-                materialId: 'hdpe',
-                width: 8,
-                length: 12,
-                gusset: 2,
-                gauge: 120,
-                rmRate: 175,
-                printRate: 400,
-              })
-            }
-            className="px-3 py-1.5 bg-indigo-950/80 hover:bg-indigo-900 text-indigo-200 border border-indigo-800 rounded-xl text-xs font-bold transition-all cursor-pointer"
-          >
-            8×12" HM Grocery (120G)
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              loadPreset({
-                materialId: 'pp',
-                width: 10,
-                length: 14,
-                gusset: 0,
-                gauge: 160,
-                rmRate: 195,
-                printRate: 500,
-              })
-            }
-            className="px-3 py-1.5 bg-indigo-950/80 hover:bg-indigo-900 text-indigo-200 border border-indigo-800 rounded-xl text-xs font-bold transition-all cursor-pointer"
-          >
-            10×14" PP Liner (160G)
-          </button>
+        </div>
+
+        {/* Live Conversion Matrix across ALL 8 units */}
+        <div>
+          <h3 className="text-xs font-semibold text-slate-700 mb-2.5">
+            Instant Equivalence ({formatOut(numericValue)} {fromMeta.short})
+          </h3>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            {UNITS.map((u) => {
+              const val = convert(numericValue, fromUnit, u.key);
+              const isTarget = u.key === toUnit;
+              return (
+                <button
+                  key={u.key}
+                  type="button"
+                  onClick={() => setToUnit(u.key)}
+                  className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                    isTarget
+                      ? 'bg-[#243333] text-white border-[#243333]'
+                      : 'bg-white border-slate-200 hover:bg-slate-50 text-slate-900'
+                  }`}
+                >
+                  <span className={`text-[11px] block ${isTarget ? 'text-slate-300' : 'text-slate-500'}`}>
+                    {u.label}
+                  </span>
+                  <span className="text-sm font-bold font-mono tabular-nums mt-0.5 block">
+                    {formatOut(val)} {u.short}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
-      {/* Main Grid: Parameters on Left & Dynamic Outputs on Right */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left Column: Material & Specification Inputs */}
-        <div className="lg:col-span-6 space-y-4">
-          {/* Card 1: Polymer Material & Density */}
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-2xs space-y-4">
-            <h3 className="font-black text-slate-800 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
-              <Layers className="w-4 h-4 text-indigo-600" />
-              1. Polymer Material & Density Specifications
-            </h3>
+      {/* Custom Conversion Ratios */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-2xs space-y-4">
+        <div>
+          <h3 className="text-sm font-semibold text-slate-900">Custom Conversion Factors</h3>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Adjust ratios to match your exact product specs (hardware, textiles, FMCG, chemicals, electronics, or packaging).
+          </p>
+        </div>
 
-            <div className="space-y-2">
-              <label className="block text-xs font-bold text-slate-700">Select Polymer Type</label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {POLYMER_MATERIALS.map((mat) => (
-                  <button
-                    key={mat.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedMaterialId(mat.id);
-                      handleGaugeChange(mat.defaultGauge);
-                    }}
-                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
-                      selectedMaterialId === mat.id
-                        ? 'border-indigo-600 bg-indigo-50/80 shadow-2xs'
-                        : 'border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    <div>
-                      <div className="font-black text-xs text-slate-900">{mat.name}</div>
-                      <div className="text-[10px] text-slate-500 mt-0.5 line-clamp-1">{mat.description}</div>
-                    </div>
-                    <div className="text-[10px] font-mono font-bold text-indigo-700 mt-2">
-                      Density: {mat.density} g/cm³
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Dimensions: Width, Length, Gusset */}
-            <div className="pt-2 border-t border-slate-100 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-700">Bag Dimensions (Inches)</span>
-                <span className="text-[10px] text-slate-400 font-mono">Formula: W × L × Gauge</span>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-500 mb-1">Width (in)</label>
-                  <input
-                    type="number"
-                    step="0.25"
-                    value={bagWidth}
-                    onChange={(e) => setBagWidth(Math.max(0.1, parseFloat(e.target.value) || 0))}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold font-mono text-slate-900 text-xs"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-500 mb-1">Length / Ht (in)</label>
-                  <input
-                    type="number"
-                    step="0.25"
-                    value={bagLength}
-                    onChange={(e) => setBagLength(Math.max(0.1, parseFloat(e.target.value) || 0))}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold font-mono text-slate-900 text-xs"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-500 mb-1">Gusset / Lip (in)</label>
-                  <input
-                    type="number"
-                    step="0.25"
-                    value={bagGusset}
-                    onChange={(e) => setBagGusset(Math.max(0, parseFloat(e.target.value) || 0))}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold font-mono text-slate-900 text-xs"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Thickness: Micron & Gauge synchronized inputs */}
-            <div className="pt-2 border-t border-slate-100 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-700">Thickness (Bi-directional Sync)</span>
-                <span className="text-[10px] text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full font-bold">
-                  1 Micron = 4 Gauge
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-1">
-                  <label className="block text-[11px] font-bold text-slate-600">Micron (µm)</label>
-                  <input
-                    type="number"
-                    step="1"
-                    value={bagMicron}
-                    onChange={(e) => handleMicronChange(parseFloat(e.target.value) || 0)}
-                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-black font-mono text-indigo-700 text-sm"
-                  />
-                  <span className="text-[10px] text-slate-400 block">Common: 25, 50, 75, 100 µ</span>
-                </div>
-
-                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-1">
-                  <label className="block text-[11px] font-bold text-slate-600">Gauge (G)</label>
-                  <input
-                    type="number"
-                    step="10"
-                    value={bagGauge}
-                    onChange={(e) => handleGaugeChange(parseFloat(e.target.value) || 0)}
-                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-black font-mono text-indigo-700 text-sm"
-                  />
-                  <span className="text-[10px] text-slate-400 block">Common: 100, 200, 300, 400G</span>
-                </div>
-              </div>
-            </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 text-xs">
+          <div>
+            <label className="block font-medium text-slate-600 mb-1">1 Pc / Nos = (Grams)</label>
+            <input
+              type="number"
+              step="0.1"
+              value={gramsPerPc}
+              onChange={(e) => setGramsPerPc(e.target.value)}
+              className="w-full px-3 py-2 font-mono tabular-nums border border-slate-200 rounded-lg"
+            />
           </div>
-
-          {/* Card 2: Costing Parameters */}
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-2xs space-y-3">
-            <h3 className="font-black text-slate-800 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
-              <DollarSign className="w-4 h-4 text-emerald-600" />
-              2. Raw Material Rates & Manufacturing Overhead
-            </h3>
-
-            <div className="grid grid-cols-3 gap-2 text-xs">
-              <div>
-                <label className="block text-slate-600 font-bold mb-1">RM Rate (₹/Kg)</label>
-                <input
-                  type="number"
-                  value={rmRatePerKg}
-                  onChange={(e) => setRmRatePerKg(parseFloat(e.target.value) || 0)}
-                  className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl font-bold font-mono"
-                />
-              </div>
-
-              <div>
-                <label className="block text-slate-600 font-bold mb-1">Printing (₹/1000)</label>
-                <input
-                  type="number"
-                  value={printingPer1000}
-                  onChange={(e) => setPrintingPer1000(parseFloat(e.target.value) || 0)}
-                  className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl font-bold font-mono"
-                />
-              </div>
-
-              <div>
-                <label className="block text-slate-600 font-bold mb-1">Mfg Wastage (%)</label>
-                <input
-                  type="number"
-                  value={wastagePercent}
-                  onChange={(e) => setWastagePercent(parseFloat(e.target.value) || 0)}
-                  className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl font-bold font-mono"
-                />
-              </div>
-            </div>
+          <div>
+            <label className="block font-medium text-slate-600 mb-1">1 Box = (Pcs / Nos)</label>
+            <input
+              type="number"
+              step="1"
+              value={pcsPerBox}
+              onChange={(e) => setPcsPerBox(e.target.value)}
+              className="w-full px-3 py-2 font-mono tabular-nums border border-slate-200 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block font-medium text-slate-600 mb-1">1 Roll = (Meters)</label>
+            <input
+              type="number"
+              step="1"
+              value={metersPerRoll}
+              onChange={(e) => setMetersPerRoll(e.target.value)}
+              className="w-full px-3 py-2 font-mono tabular-nums border border-slate-200 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block font-medium text-slate-600 mb-1">1 Roll = (Grams)</label>
+            <input
+              type="number"
+              step="10"
+              value={gramsPerRoll}
+              onChange={(e) => setGramsPerRoll(e.target.value)}
+              className="w-full px-3 py-2 font-mono tabular-nums border border-slate-200 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block font-medium text-slate-600 mb-1">1 Meter = (Grams)</label>
+            <input
+              type="number"
+              step="0.5"
+              value={gramsPerMeter}
+              onChange={(e) => setGramsPerMeter(e.target.value)}
+              className="w-full px-3 py-2 font-mono tabular-nums border border-slate-200 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block font-medium text-slate-600 mb-1">1 Liter = (Kg Density)</label>
+            <input
+              type="number"
+              step="0.01"
+              value={densityKgPerLiter}
+              onChange={(e) => setDensityKgPerLiter(e.target.value)}
+              className="w-full px-3 py-2 font-mono tabular-nums border border-slate-200 rounded-lg"
+            />
           </div>
         </div>
 
-        {/* Right Column: Dynamic Real-time Calculations & Bidirectional Convertors */}
-        <div className="lg:col-span-6 space-y-4">
-          {/* Card 3: Derived Physics Yield Specs */}
-          <div className="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl p-6 shadow-xl border border-slate-800 space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
-              <span className="text-xs font-black uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
-                <Sparkles className="w-4 h-4 text-amber-400" />
-                Unit Yield & Piece Weight Matrix
-              </span>
-              <span className="text-[10px] font-mono bg-indigo-500/30 text-indigo-200 px-2 py-0.5 rounded-full border border-indigo-400/30">
-                Density: {activeDensity} g/cm³
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
-              <div className="bg-slate-950/70 p-3 rounded-2xl border border-slate-800 space-y-1">
-                <span className="text-[10px] text-slate-400 block font-medium">Single Bag Weight</span>
-                <div className="text-lg font-black text-amber-300 font-mono">
-                  {singleBagWeightGrams.toFixed(2)} <span className="text-xs font-normal text-slate-400">g</span>
-                </div>
-              </div>
-
-              <div className="bg-slate-950/70 p-3 rounded-2xl border border-slate-800 space-y-1">
-                <span className="text-[10px] text-slate-400 block font-medium">Pieces per 1 Kg</span>
-                <div className="text-lg font-black text-emerald-400 font-mono">
-                  {pcsPerKg.toFixed(1)} <span className="text-xs font-normal text-slate-400">pcs/kg</span>
-                </div>
-              </div>
-
-              <div className="bg-slate-950/70 p-3 rounded-2xl border border-slate-800 space-y-1 sm:col-span-1 col-span-2">
-                <span className="text-[10px] text-slate-400 block font-medium">1000 Bags Weight</span>
-                <div className="text-lg font-black text-sky-400 font-mono">
-                  {weightPer1000BagsKg.toFixed(3)} <span className="text-xs font-normal text-slate-400">kg</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Formula Explanation box */}
-            <div className="p-3 bg-slate-950/80 rounded-2xl border border-slate-800 text-[11px] font-mono text-slate-300 space-y-1">
-              <div className="text-slate-400 font-bold font-sans">Formula Breakdown:</div>
-              <p className="text-indigo-300">
-                Area = ({bagWidth}" + {bagGusset}") × {bagLength}" × 2 layers = {(totalWidthInches * bagLength * 2).toFixed(1)} sq.in
-              </p>
-              <p className="text-slate-300">
-                1000 Bags Wt = {weightPer1000BagsKg} kg | Cost per Pc = <strong className="text-emerald-400">₹{costPerSingleBag.toFixed(3)}</strong>
-              </p>
-            </div>
+        {/* Optional Thickness Helper */}
+        <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-xs text-slate-500">
+            <span className="font-semibold text-slate-700">Thickness Reference:</span> 1 Micron = 4 Gauge (optional)
           </div>
-
-          {/* Card 4: Bidirectional Interactive Converters */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {/* Converter A: Given Kg ➔ Calculate Pcs */}
-            <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-2xs space-y-3">
-              <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                <span className="font-black text-slate-800 text-xs flex items-center gap-1.5">
-                  <ArrowRightLeft className="w-3.5 h-3.5 text-indigo-600" />
-                  Given Kg ➔ Get Pcs
-                </span>
-                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700">
-                  Buy Weight
-                </span>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">Total Weight (Kg)</label>
-                <input
-                  type="number"
-                  value={inputWeightKg}
-                  onChange={(e) => setInputWeightKg(parseFloat(e.target.value) || 0)}
-                  className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl font-bold font-mono text-xs"
-                />
-              </div>
-
-              <div className="p-3 bg-indigo-950 text-white rounded-xl space-y-1">
-                <span className="text-[10px] text-slate-300 block">Output Quantity:</span>
-                <div className="text-lg font-black text-emerald-400 font-mono">
-                  {formatNumber(calculatedPcsFromKg, 0)} Pcs
-                </div>
-                <div className="text-[10px] text-indigo-200">
-                  Total RM Cost: ₹{Math.round(inputWeightKg * rmRatePerKg).toLocaleString('en-IN')}
-                </div>
-              </div>
-            </div>
-
-            {/* Converter B: Given Target Pcs ➔ Calculate Required Kg */}
-            <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-2xs space-y-3">
-              <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                <span className="font-black text-slate-800 text-xs flex items-center gap-1.5">
-                  <Package className="w-3.5 h-3.5 text-purple-600" />
-                  Given Pcs ➔ Get Kg
-                </span>
-                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-purple-50 text-purple-700">
-                  Target Order
-                </span>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">Order Quantity (Pcs)</label>
-                <input
-                  type="number"
-                  value={inputTargetPcs}
-                  onChange={(e) => setInputTargetPcs(parseFloat(e.target.value) || 0)}
-                  className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl font-bold font-mono text-xs"
-                />
-              </div>
-
-              <div className="p-3 bg-purple-950 text-white rounded-xl space-y-1">
-                <span className="text-[10px] text-slate-300 block">Required Polymer Weight:</span>
-                <div className="text-lg font-black text-amber-300 font-mono">
-                  {formatNumber(calculatedKgFromPcs, 2)} Kg
-                </div>
-                <div className="text-[10px] text-purple-200">
-                  Total Job Cost: ₹{Math.round(totalCostForTargetPcs).toLocaleString('en-IN')}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Card 5: Dispatched Gauge Reverse Quality Control */}
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-2xs space-y-3">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-              <span className="font-black text-slate-800 text-xs flex items-center gap-1.5">
-                <Scale className="w-3.5 h-3.5 text-amber-600" />
-                Dispatched Gauge Reverse Quality Verification
-              </span>
-              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800">
-                QC Check
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <div>
-                <label className="block text-[11px] text-slate-500 font-bold mb-1">Delivered Wt (Kg)</label>
-                <input
-                  type="number"
-                  step="0.1"
-                  value={dispatchedKg}
-                  onChange={(e) => setDispatchedKg(parseFloat(e.target.value) || 0)}
-                  className="w-full px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg font-bold font-mono"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] text-slate-500 font-bold mb-1">Delivered Pcs</label>
-                <input
-                  type="number"
-                  value={dispatchedPcs}
-                  onChange={(e) => setDispatchedPcs(parseFloat(e.target.value) || 0)}
-                  className="w-full px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg font-bold font-mono"
-                />
-              </div>
-            </div>
-
-            <div className="p-3 bg-amber-950 text-white rounded-xl flex items-center justify-between text-xs font-mono">
-              <div>
-                <span className="text-[10px] text-slate-300 block">Actual Dispatched Thickness:</span>
-                <span className="text-base font-black text-amber-400">
-                  {calculatedActualGauge.toFixed(1)} Gauge ({calculatedActualMicron.toFixed(1)} µm)
-                </span>
-              </div>
-
-              <div className="text-right">
-                <span className="text-[10px] text-slate-300 block">Average Grams/Pc:</span>
-                <span className="text-sm font-bold text-white">{actualGramsPerPc.toFixed(2)} g</span>
-              </div>
-            </div>
+          <div className="flex items-center gap-3 text-xs">
+            <label className="flex items-center gap-1.5">
+              <span className="text-slate-500">Micron</span>
+              <input
+                type="number"
+                value={micronInput}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setMicronInput(v);
+                  const n = parseFloat(v);
+                  if (!isNaN(n)) setGaugeInput(String(Math.round(n * 4)));
+                }}
+                className="w-20 px-2 py-1 font-mono tabular-nums border border-slate-200 rounded-md text-right"
+              />
+            </label>
+            <span className="text-slate-300">↔</span>
+            <label className="flex items-center gap-1.5">
+              <span className="text-slate-500">Gauge</span>
+              <input
+                type="number"
+                value={gaugeInput}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setGaugeInput(v);
+                  const n = parseFloat(v);
+                  if (!isNaN(n)) setMicronInput((n / 4).toFixed(2));
+                }}
+                className="w-20 px-2 py-1 font-mono tabular-nums border border-slate-200 rounded-md text-right"
+              />
+            </label>
           </div>
         </div>
       </div>

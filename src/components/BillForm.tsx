@@ -1759,9 +1759,10 @@ export const BillForm: React.FC<Props> = ({
     const finalCustBalDue = Math.max(0, totalSaleAmount - updatedCustPaid);
     const finalMfgBalDue = Math.max(0, totalCostAmount - updatedMfgPaid);
 
+    const isPurchaseOnly = totalSaleAmount <= 0 && totalCostAmount > 0;
     const savedBillObj: Bill = {
       id: initialBillToEdit?.id || `bill-${Date.now()}`,
-      masterRefNo,
+      masterRefNo: isPurchaseOnly ? (billNumber.trim() || masterRefNo) : masterRefNo,
       billNumber,
       date,
       dueDate,

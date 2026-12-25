@@ -51,7 +51,7 @@ export function generateSqliteDump(): DatabaseSyncSummary {
     value TEXT,
     updated_at TEXT
   );`);
-  sqlLines.push(`INSERT OR REPLACE INTO app_metadata (key, value, updated_at) VALUES ('schema_version', 'v2.5.1', ${escapeSql(timestamp)});`);
+  sqlLines.push(`INSERT OR REPLACE INTO app_metadata (key, value, updated_at) VALUES ('schema_version', 'v2.5.2', ${escapeSql(timestamp)});`);
   sqlLines.push(`INSERT OR REPLACE INTO app_metadata (key, value, updated_at) VALUES ('database_type', 'SQLite_Enterprise_WAL', ${escapeSql(timestamp)});`);
   sqlLines.push(`INSERT OR REPLACE INTO app_metadata (key, value, updated_at) VALUES ('persistence_scope', 'userData_isolated', ${escapeSql(timestamp)});`);
   sqlLines.push('');

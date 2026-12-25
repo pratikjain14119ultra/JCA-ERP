@@ -234,12 +234,12 @@ export const GlobalCommandPalette: React.FC<GlobalCommandPaletteProps> = ({
     {
       id: 'action-bag-calc',
       category: 'actions',
-      title: 'Bag Weight & Price Calculator',
-      subtitle: 'Compute Woven Sack weight per 1000 bags & costing formula',
+      title: 'Cost & Margin Calculator',
+      subtitle: 'Compute unit cost, overhead, margin %, GST, and pricing quotes',
       badge: 'Tool',
       icon: Scale,
       iconColor: 'text-teal-500',
-      keywords: ['calculator', 'bag', 'weight', 'price', 'woven', 'sack', 'costing', 'formula'],
+      keywords: ['calculator', 'cost', 'margin', 'price', 'gst', 'rate', 'weight', 'overhead', 'quote'],
       action: () => {
         onClose();
         onOpenBagCalculator();
@@ -410,11 +410,11 @@ export const GlobalCommandPalette: React.FC<GlobalCommandPaletteProps> = ({
     {
       id: 'nav-artworks',
       category: 'navigation',
-      title: 'Artwork & Cylinder Dye Manager',
-      subtitle: 'Client print blocks, stereo plates, repeat sizes & pantone specs',
+      title: 'Design Files & Assets',
+      subtitle: 'Client artwork files, CAD/CDR folders, spec sheets & brand assets',
       icon: Layers,
       iconColor: 'text-amber-500',
-      keywords: ['artwork', 'cylinder', 'dye', 'stereo', 'blocks', 'print design'],
+      keywords: ['design', 'files', 'assets', 'artwork', 'cdr', 'cad', 'logo', 'print', 'dye'],
       action: () => {
         onClose();
         onNavigateTab('artworks');

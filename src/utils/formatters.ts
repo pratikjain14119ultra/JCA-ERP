@@ -72,14 +72,67 @@ export function getDaysOverdue(dueDateString: string): number {
   return diffDays > 0 ? diffDays : 0;
 }
 
+/** True when a bill record represents a pure Purchase Bill (no customer sale side). */
+export function isPurePurchaseBill(b: {
+  customerId?: string;
+  totalSaleAmount?: number;
+  totalCostAmount?: number;
+}): boolean {
+  if (b.customerId === 'self_warehouse') return true;
+  if ((b.totalSaleAmount || 0) <= 0 && (b.totalCostAmount || 0) > 0) return true;
+  return false;
+}
+
+/**
+ * Strict 3-Series Vault Classifier:
+ * - Series 2 (Stealth Vault): strictly Non-GST Purchase Bills and Non-GST Sales Bills.
+ * - Series 1 (Regular GST): strictly GST Purchase Bills and GST Sales Bills.
+ * - Series 3 (Master Combined): both combined.
+ */
+export function isNonGstVaultBill(b: {
+  isNonGstVault?: boolean;
+  customerId?: string;
+  totalSaleAmount?: number;
+  totalCostAmount?: number;
+  customerTaxType?: string;
+  manufacturerTaxType?: string;
+}): boolean {
+  if (b.isNonGstVault === true) return true;
+  if (isPurePurchaseBill(b)) {
+    return b.manufacturerTaxType === 'non_gst';
+  }
+  return b.customerTaxType === 'non_gst';
+}
+
+/**
+ * Generates next sequential bill numbers for SALES bills only.
+ * Purchase Bills ALWAYS preserve the vendor's original invoice number and never advance JP-/NGST- sequences.
+ * - Series 1 (gstBillNo): sequential across GST sales bills only (JP-2627-XXX)
+ * - Series 2 (nonGstBillNo): sequential across Non-GST sales bills only (NGST-XXX)
+ * - Series 3 (masterRefNo): single continuous sequence across BOTH GST and Non-GST sales bills (JP-2627-XXX)
+ */
 export function calculateNextBillNumbers(
-  existingBills: { masterRefNo?: string; billNumber?: string; customerTaxType?: string; isNonGstVault?: boolean }[] = []
+  existingBills: {
+    masterRefNo?: string;
+    billNumber?: string;
+    customerId?: string;
+    totalSaleAmount?: number;
+    totalCostAmount?: number;
+    customerTaxType?: string;
+    manufacturerTaxType?: string;
+    isNonGstVault?: boolean;
+  }[] = []
 ) {
   let maxMaster = 0;
   let maxGst = 0;
   let maxNonGst = 0;
 
   existingBills.forEach((b) => {
+    // Strictly skip Purchase Bills so vendor invoice numbers (e.g. RI/2026-27/369) never alter sales sequences
+    if (isPurePurchaseBill(b)) return;
+
+    const isVault = isNonGstVaultBill(b);
+
     if (b.masterRefNo) {
       const nums = b.masterRefNo.match(/\d+/g);
       if (nums) {
@@ -94,8 +147,7 @@ export function calculateNextBillNumbers(
         const val = parseInt(nums[nums.length - 1], 10);
         if (!isNaN(val)) {
           if (val > maxMaster) maxMaster = val;
-
-          if (b.customerTaxType === 'non_gst' || b.isNonGstVault) {
+          if (isVault) {
             if (val > maxNonGst) maxNonGst = val;
           } else {
             if (val > maxGst) maxGst = val;
