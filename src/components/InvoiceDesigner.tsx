@@ -102,7 +102,7 @@ const DEFAULT_CONFIG: InvoiceDesignConfig = {
   showCustomerSignature: true,
   showAuthorizedSignature: true,
   watermarkStamp: 'none',
-  termsAndConditions: '1. Goods once sold will not be taken back.\n2. Interest @ 18% p.a. will be charged for delayed payment beyond due date.\n3. Subject to Jamnagar Jurisdiction only.',
+  termsAndConditions: '1. Goods once sold will not be taken back.\n2. Interest @ 18% p.a. will be charged for delayed payment beyond due date.\n3. Subject to Valsad Jurisdiction only.',
   invoiceTitle: 'TAX INVOICE',
 };
 
@@ -1091,7 +1091,7 @@ export const InvoiceDesigner: React.FC<InvoiceDesignerProps> = ({ bills, parties
                     { key: 'showPackagingSpecs', label: 'Packaging Specifications Block' },
                     { key: 'showBagDimensions', label: 'Bag Size / Dimensions (e.g. 16×24)' },
                     { key: 'showMicronGauge', label: 'Micron & Gauge Thickness (e.g. 75 Micron)' },
-                    { key: 'showDyeCode', label: 'Cylinder / Printing Dye Code (e.g. DYE-08)' },
+                    { key: 'showDyeCode', label: 'Cylinder / Printing Die Code (e.g. DIE-08)' },
                     { key: 'showHsnCode', label: 'HSN / SAC Code Column (392321)' },
                     { key: 'showTaxBreakup', label: 'Detailed CGST / SGST Tax Breakdown' },
                   ].map((item) => (

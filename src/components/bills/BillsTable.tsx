@@ -203,12 +203,12 @@ export const BillsTable: React.FC<BillsTableProps> = ({ agingBasis, approachingD
                   const firstItem = bill.items[0];
                   const isDirectQr = bill.manufacturerTaxType === 'non_gst';
                   const isSelected = selectedBillIds.includes(bill.id);
-                  const billIsOverdue = isOverdue(bill.dueDate, bill.customerBalanceDue);
+                  const billIsOverdue = !bill.isHistorical && isOverdue(bill.dueDate, bill.customerBalanceDue);
                   const daysLate = billIsOverdue ? getDaysOverdue(bill.dueDate) : 0;
 
                   // Approaching due check (within 3 days)
                   const daysUntilDue = (() => {
-                    if (!bill.dueDate || (bill.customerBalanceDue || 0) <= 0 || billIsOverdue) return null;
+                    if (bill.isHistorical || !bill.dueDate || (bill.customerBalanceDue || 0) <= 0 || billIsOverdue) return null;
                     const today = new Date();
                     today.setHours(0, 0, 0, 0);
                     const due = new Date(bill.dueDate);
@@ -244,7 +244,7 @@ export const BillsTable: React.FC<BillsTableProps> = ({ agingBasis, approachingD
                       {/* Bill No & Date */}
                       <td className="py-3.5 px-4 align-top">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-bold text-slate-900 text-sm group-hover:text-indigo-600 transition-colors">
+                          <span className="font-bold text-slate-900 text-sm group-hover:text-indigo-600 transition-colors whitespace-nowrap tabular-nums">
                             {bill.billNumber}
                           </span>
                           {bill.isHistorical && (
@@ -284,7 +284,7 @@ export const BillsTable: React.FC<BillsTableProps> = ({ agingBasis, approachingD
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] text-slate-400 mt-0.5">
+                        <div className="text-[11px] text-slate-400 mt-0.5 whitespace-nowrap tabular-nums">
                           Date: {formatDate(bill.date)}
                         </div>
                         <div
@@ -354,9 +354,13 @@ export const BillsTable: React.FC<BillsTableProps> = ({ agingBasis, approachingD
                                 <span>Recommended Action</span>
                               </button>
                             </div>
+                          ) : bill.isHistorical ? (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-slate-100 text-slate-600 border border-slate-200 whitespace-nowrap">
+                              Excluded (Historical)
+                            </span>
                           ) : (
                             <span
-                              className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                              className={`text-[10px] px-2 py-0.5 rounded-full font-bold whitespace-nowrap ${
                                 bill.customerPaymentStatus === 'fully_paid'
                                   ? 'bg-emerald-100 text-emerald-800'
                                   : bill.customerPaymentStatus === 'overdue'

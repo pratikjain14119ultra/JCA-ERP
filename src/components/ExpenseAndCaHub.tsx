@@ -182,7 +182,7 @@ export const getBillMetadataExpenseSuggestions = (
     // 2. Dye & Stereo Printing Metadata Signal
     if (bill.stereoDyeCost && bill.stereoDyeCost > 0) {
       const refNo = `DYE-${bill.billNumber}`;
-      const title = `Stereo Dye Printing Block - ${bill.customerName} (${bill.dyeCode || 'Dye Tooling'})`;
+      const title = `Stereo Die Printing Block - ${bill.customerName} (${bill.dyeCode || 'Die Tooling'})`;
 
       if (!existingRefs.has(refNo.toLowerCase()) && !existingTitles.has(title.toLowerCase())) {
         suggestions.push({
@@ -193,11 +193,11 @@ export const getBillMetadataExpenseSuggestions = (
           suggestedTitle: title,
           suggestedCategory: 'maintenance',
           suggestedAmount: bill.stereoDyeCost,
-          recipientName: bill.manufacturerName || 'Polymer Dye Maker',
+          recipientName: bill.manufacturerName || 'Polymer Die Maker',
           receiptRef: refNo,
-          triggerDescription: `Stereo Dye cost ${formatCurrency(bill.stereoDyeCost)} recorded on Bill #${bill.billNumber}`,
+          triggerDescription: `Stereo Die cost ${formatCurrency(bill.stereoDyeCost)} recorded on Bill #${bill.billNumber}`,
           confidencePercent: 98,
-          matchedRule: 'Stereo Dye / Tooling Costing',
+          matchedRule: 'Stereo Die / Tooling Costing',
         });
       }
     }
@@ -2683,7 +2683,7 @@ export const ExpenseAndCaHub: React.FC<Props> = ({
                     </h3>
                   </div>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Analyzes bill metadata (Transports, Stereo Dye Tooling, Labour & Extrusions) to suggest expense categories automatically.
+                    Analyzes bill metadata (Transports, Stereo Die Tooling, Labour & Extrusions) to suggest expense categories automatically.
                   </p>
                 </div>
               </div>
@@ -3645,7 +3645,7 @@ export const ExpenseAndCaHub: React.FC<Props> = ({
                 </label>
                 <input
                   type="text"
-                  placeholder="e.g. HDFC Bank - Jamnagar GIDC Branch"
+                  placeholder="e.g. HDFC Bank - Valsad GIDC Branch"
                   value={bankName}
                   onChange={(e) => setBankName(e.target.value)}
                   className="w-full text-xs p-2.5 border border-slate-200 rounded-xl focus:outline-hidden"

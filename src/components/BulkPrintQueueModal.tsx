@@ -96,18 +96,35 @@ export const BulkPrintQueueModal: React.FC<BulkPrintQueueModalProps> = ({
       setCompletedIds((prev) => [...prev, currentBill.id]);
     }
 
-    // Optional bill print history update
+    // Optional bill print history update (deduped within 60s, canonical printLogs key)
     if (onUpdateBill) {
-      const existingLogs = currentBill.printLog || [];
-      const newLog = {
-        timestamp: new Date().toISOString(),
-        printedBy: 'System User (Bulk Queue)',
-        format: format,
-      };
-      onUpdateBill({
-        ...currentBill,
-        printLog: [newLog, ...existingLogs],
-      });
+      const existingLogs = Array.isArray((currentBill as any).printLogs)
+        ? (currentBill as any).printLogs
+        : Array.isArray((currentBill as any).printLog)
+        ? (currentBill as any).printLog
+        : [];
+      const now = Date.now();
+      const lastLog = existingLogs[0];
+      const lastTs = lastLog?.loggedAtMs ? Number(lastLog.loggedAtMs) : 0;
+      const isDuplicateBurst = lastLog && lastLog.format === format && lastTs > 0 && now - lastTs < 60_000;
+      if (!isDuplicateBurst) {
+        const d = new Date(now);
+        const dd = String(d.getDate()).padStart(2, '0');
+        const mm = String(d.getMonth() + 1).padStart(2, '0');
+        const yyyy = d.getFullYear();
+        const hhmm = d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
+        const newLog = {
+          id: `print-${now}-${Math.random().toString(36).substring(2, 6)}`,
+          timestamp: `${dd}-${mm}-${yyyy}, ${hhmm}`,
+          printedBy: 'System User (Bulk Queue)',
+          format,
+          loggedAtMs: now,
+        };
+        onUpdateBill({
+          ...currentBill,
+          printLogs: [newLog, ...existingLogs],
+        });
+      }
     }
 
     showToast(`Printed #${currentBill.billNumber} (${format})`);

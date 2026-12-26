@@ -814,56 +814,84 @@ ${localStorage.getItem('jainam_company_header_title') || 'Jainam ERP'} Managemen
     }
   }, [bill?.id, bill?.printLogs]);
 
-  const handleRecordPrintLog = (format: 'A4' | 'A5', user: string = 'Admin') => {
-    if (!bill) return;
+  const lastPrintLogRef = React.useRef<{ key: string; at: number } | null>(null);
+  const isLoggingPrintRef = React.useRef(false);
 
-    const timestamp = new Date().toLocaleString('en-IN', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
+  const formatDDMMYYYYTimestamp = (dateObj: Date = new Date()) => {
+    const dd = String(dateObj.getDate()).padStart(2, '0');
+    const mm = String(dateObj.getMonth() + 1).padStart(2, '0');
+    const yyyy = dateObj.getFullYear();
+    const hhmm = dateObj.toLocaleTimeString('en-IN', {
       hour: '2-digit',
       minute: '2-digit',
       hour12: true,
     });
+    return `${dd}-${mm}-${yyyy}, ${hhmm}`;
+  };
 
-    const newLog: PrintLogEntry = {
-      id: `print-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      timestamp,
-      format,
-      printedBy: user,
-    };
+  const handleRecordPrintLog = (format: 'A4' | 'A5', user: string = 'Admin') => {
+    if (!bill) return;
+    if (isLoggingPrintRef.current) return;
 
-    const updatedLogs = [newLog, ...printLogs];
-    setPrintLogs(updatedLogs);
-
-    try {
-      localStorage.setItem(`jpack_bill_print_logs_${bill.id}`, JSON.stringify(updatedLogs));
-    } catch (e) {
-      console.error('Error saving print logs to localStorage', e);
+    const now = Date.now();
+    const dedupeKey = `${bill.id}::${format}`;
+    if (
+      lastPrintLogRef.current &&
+      lastPrintLogRef.current.key === dedupeKey &&
+      now - lastPrintLogRef.current.at < 60_000
+    ) {
+      return;
     }
 
-    const isDuplicate = updatedLogs.length > 1;
-    const auditAction = isDuplicate ? `Duplicate Invoice Printed (${format})` : `Invoice Printed (${format})`;
-    const auditChanges = `Invoice #${bill.billNumber} printed in ${format} format by ${user}.${isDuplicate ? ` Warning: This is print #${updatedLogs.length} for this bill.` : ''}`;
+    isLoggingPrintRef.current = true;
+    lastPrintLogRef.current = { key: dedupeKey, at: now };
 
-    const newAuditLog = {
-      id: `audit-${Date.now()}`,
-      timestamp,
-      user,
-      action: auditAction,
-      changes: auditChanges,
-    };
+    try {
+      const timestamp = formatDDMMYYYYTimestamp(new Date(now));
 
-    const updatedBill: Bill = {
-      ...bill,
-      printLogs: updatedLogs,
-      auditTrail: [newAuditLog, ...(bill.auditTrail || [])],
-    };
+      const newLog: PrintLogEntry = {
+        id: `print-${now}-${Math.random().toString(36).substring(2, 6)}`,
+        timestamp,
+        format,
+        printedBy: user,
+      };
 
-    if (onUpdateBill) {
-      onUpdateBill(updatedBill);
-    } else if (onEditBill) {
-      onEditBill(updatedBill);
+      const updatedLogs = [newLog, ...printLogs];
+      setPrintLogs(updatedLogs);
+
+      try {
+        localStorage.setItem(`jpack_bill_print_logs_${bill.id}`, JSON.stringify(updatedLogs));
+      } catch (e) {
+        console.error('Error saving print logs to localStorage', e);
+      }
+
+      const isDuplicate = updatedLogs.length > 1;
+      const auditAction = isDuplicate ? `Duplicate Invoice Printed (${format})` : `Invoice Printed (${format})`;
+      const auditChanges = `Invoice #${bill.billNumber} printed in ${format} format by ${user}.${isDuplicate ? ` Print #${updatedLogs.length} for this bill.` : ''}`;
+
+      const newAuditLog = {
+        id: `audit-${now}`,
+        timestamp,
+        user,
+        action: auditAction,
+        changes: auditChanges,
+      };
+
+      const updatedBill: Bill = {
+        ...bill,
+        printLogs: updatedLogs,
+        auditTrail: [newAuditLog, ...(bill.auditTrail || [])],
+      };
+
+      if (onUpdateBill) {
+        onUpdateBill(updatedBill);
+      } else if (onEditBill) {
+        onEditBill(updatedBill);
+      }
+    } finally {
+      setTimeout(() => {
+        isLoggingPrintRef.current = false;
+      }, 300);
     }
   };
 
@@ -872,16 +900,14 @@ ${localStorage.getItem('jainam_company_header_title') || 'Jainam ERP'} Managemen
     if (!window.confirm('Are you sure you want to reset the print log history for this invoice?')) return;
 
     setPrintLogs([]);
+    lastPrintLogRef.current = null;
     try {
       localStorage.removeItem(`jpack_bill_print_logs_${bill.id}`);
     } catch (e) {
       // silent
     }
 
-    const timestamp = new Date().toLocaleString('en-IN', {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-    });
+    const timestamp = formatDDMMYYYYTimestamp(new Date());
 
     const newAuditLog = {
       id: `audit-${Date.now()}`,
@@ -1099,17 +1125,37 @@ ${localStorage.getItem('jainam_company_header_title') || 'Jainam ERP'} Managemen
     return logs;
   }, [filteredAuditLogs, historySearchQuery]);
 
-  // Helper function to extract structured field diffs (Original Value vs New Value) from audit log change text
-  const parseDiffFromChangeText = (changesText: string, actionText: string = '') => {
+  // Helper function to extract structured field diffs (Original Value vs New Value) from audit log change text.
+  // Activity-only events (prints, exports, views, reminders, resets) return isActivity: true with no fake strikethrough diffs.
+  const parseDiffFromChangeText = (
+    changesText: string,
+    actionText: string = ''
+  ): { fieldName: string; oldValue: string; newValue: string; isActivity?: boolean }[] => {
+    const actionLower = (actionText || '').toLowerCase();
+    const isActivityAction =
+      /\b(print|printed|export|exported|view|viewed|email|emailed|reset|whatsapp|reminder|cleared)\b/.test(
+        actionLower
+      );
+
     if (!changesText) {
       return [{
         fieldName: actionText || 'Action Recorded',
-        oldValue: 'Initial State',
-        newValue: 'Successfully Executed',
+        oldValue: '',
+        newValue: isActivityAction ? (actionText || 'Completed') : 'Recorded',
+        isActivity: true,
       }];
     }
 
-    const results: { fieldName: string; oldValue: string; newValue: string }[] = [];
+    if (isActivityAction) {
+      return [{
+        fieldName: actionText || 'Activity',
+        oldValue: '',
+        newValue: changesText.trim(),
+        isActivity: true,
+      }];
+    }
+
+    const results: { fieldName: string; oldValue: string; newValue: string; isActivity?: boolean }[] = [];
 
     // Split by bullet point •, semicolon, or newline to separate multiple diff statements
     const rawSegments = changesText
@@ -1148,8 +1194,9 @@ ${localStorage.getItem('jainam_company_header_title') || 'Jainam ERP'} Managemen
       if (paymentMatch) {
         results.push({
           fieldName: paymentMatch[1] === 'Received' ? 'Customer Payment' : 'Manufacturer Payment',
-          oldValue: 'Unsettled / Pending Balance',
+          oldValue: '',
           newValue: `${paymentMatch[1]} ${paymentMatch[2]}${paymentMatch[3] ? ` via ${paymentMatch[3].trim().toUpperCase()}` : ''}`,
+          isActivity: true,
         });
         continue;
       }
@@ -1166,29 +1213,32 @@ ${localStorage.getItem('jainam_company_header_title') || 'Jainam ERP'} Managemen
         continue;
       }
 
-      // 5. Creation fallback
+      // 5. Creation event — activity summary without fake strikethrough
       if (seg.toLowerCase().includes('created') || seg.toLowerCase().includes('generated')) {
         const amountMatch = seg.match(/(?:billed|total|sale|amount):\s*(₹?[\d,]+(?:\.\d+)?)/i);
         results.push({
-          fieldName: 'Invoice Creation',
-          oldValue: 'Non-Existent / Draft',
+          fieldName: 'Invoice Created',
+          oldValue: '',
           newValue: amountMatch ? `Invoice Billed: ${amountMatch[1]}` : seg,
+          isActivity: true,
         });
         continue;
       }
 
-      // Generic fallback for any other text segment
+      // Activity fallback for non-diff descriptions (no fake "Original Record" strikethrough)
       results.push({
-        fieldName: actionText || 'Modification Detail',
-        oldValue: 'Original Record',
+        fieldName: actionText || 'Event Detail',
+        oldValue: '',
         newValue: seg,
+        isActivity: true,
       });
     }
 
     return results.length > 0 ? results : [{
-      fieldName: actionText || 'Modification Detail',
-      oldValue: 'Original Record',
+      fieldName: actionText || 'Event Detail',
+      oldValue: '',
       newValue: changesText,
+      isActivity: true,
     }];
   };
 
@@ -2567,23 +2617,31 @@ _${localStorage.getItem('jainam_company_header_title') || 'Jainam ERP'}_`;
                             </div>
 
                             <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
-                              {/* Original Value */}
-                              <div className="flex items-center gap-1 bg-rose-50 text-rose-950 px-2 py-0.5 rounded-md border border-rose-200/90">
-                                <span className="text-[9px] uppercase font-black text-rose-600">Original:</span>
-                                <span className="font-semibold text-rose-900 line-through decoration-rose-400 decoration-2">
-                                  {diff.oldValue}
-                                </span>
-                              </div>
+                              {diff.isActivity ? (
+                                <div className="flex items-center gap-1 bg-indigo-50 text-indigo-900 px-2 py-0.5 rounded-md border border-indigo-200/80 font-medium">
+                                  <span>{diff.newValue}</span>
+                                </div>
+                              ) : (
+                                <>
+                                  {/* Original Value */}
+                                  <div className="flex items-center gap-1 bg-rose-50 text-rose-950 px-2 py-0.5 rounded-md border border-rose-200/90">
+                                    <span className="text-[9px] uppercase font-black text-rose-600">Original:</span>
+                                    <span className="font-semibold text-rose-900 line-through decoration-rose-400 decoration-2">
+                                      {diff.oldValue}
+                                    </span>
+                                  </div>
 
-                              <ArrowRight className="w-3 h-3 text-slate-400 shrink-0" />
+                                  <ArrowRight className="w-3 h-3 text-slate-400 shrink-0" />
 
-                              {/* New Value */}
-                              <div className="flex items-center gap-1 bg-emerald-50 text-emerald-950 px-2 py-0.5 rounded-md border border-emerald-200/90 font-bold">
-                                <span className="text-[9px] uppercase font-black text-emerald-600">New:</span>
-                                <span className="font-extrabold text-emerald-950">
-                                  {diff.newValue}
-                                </span>
-                              </div>
+                                  {/* New Value */}
+                                  <div className="flex items-center gap-1 bg-emerald-50 text-emerald-950 px-2 py-0.5 rounded-md border border-emerald-200/90 font-bold">
+                                    <span className="text-[9px] uppercase font-black text-emerald-600">New:</span>
+                                    <span className="font-extrabold text-emerald-950">
+                                      {diff.newValue}
+                                    </span>
+                                  </div>
+                                </>
+                              )}
                             </div>
                           </div>
                         ))}
@@ -2963,8 +3021,10 @@ _${localStorage.getItem('jainam_company_header_title') || 'Jainam ERP'}_`;
                   <span className="font-bold text-emerald-800">{formatCurrency(bill.customerPaidAmount)}</span>
                 </div>
                 <div className="col-span-2 sm:col-span-3 bg-white/80 p-2 rounded-lg border border-emerald-300 flex items-center justify-between">
-                  <span className="font-extrabold text-rose-700">OUTSTANDING BALANCE DUE:</span>
-                  <span className="font-black text-rose-800 text-sm">{formatCurrency(bill.customerBalanceDue)}</span>
+                  <span className={`font-extrabold ${bill.isHistorical ? 'text-slate-600' : 'text-rose-700'}`}>OUTSTANDING BALANCE DUE:</span>
+                  <span className={`font-black text-sm tabular-nums whitespace-nowrap ${bill.isHistorical ? 'text-slate-700' : 'text-rose-800'}`}>
+                    {bill.isHistorical ? 'Excluded (Historical)' : formatCurrency(bill.customerBalanceDue)}
+                  </span>
                 </div>
               </div>
             </div>
@@ -3430,14 +3490,16 @@ _${localStorage.getItem('jainam_company_header_title') || 'Jainam ERP'}_`;
                     <span className="text-xs font-black uppercase text-teal-800 bg-teal-50 px-2 py-0.5 rounded border border-teal-200">
                       {bill.customerTaxType === 'gst' ? 'TAX INVOICE RECEIPT' : 'DELIVERY & PAYMENT SLIP'}
                     </span>
-                    <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${
-                      bill.customerBalanceDue <= 0
+                    <span className={`text-xs font-bold px-2 py-0.5 rounded-full whitespace-nowrap ${
+                      bill.isHistorical
+                        ? 'bg-slate-100 text-slate-600 border border-slate-200'
+                        : bill.customerBalanceDue <= 0
                         ? 'bg-emerald-100 text-emerald-800'
                         : bill.customerPaidAmount > 0
                         ? 'bg-amber-100 text-amber-800'
                         : 'bg-rose-100 text-rose-800'
                     }`}>
-                      {bill.customerBalanceDue <= 0 ? 'FULLY PAID' : bill.customerPaidAmount > 0 ? 'PARTIALLY PAID' : 'PAYMENT DUE'}
+                      {bill.isHistorical ? 'EXCLUDED (HISTORICAL)' : bill.customerBalanceDue <= 0 ? 'FULLY PAID' : bill.customerPaidAmount > 0 ? 'PARTIALLY PAID' : 'PAYMENT DUE'}
                     </span>
                   </div>
 
@@ -3527,8 +3589,8 @@ _${localStorage.getItem('jainam_company_header_title') || 'Jainam ERP'}_`;
                   </div>
                   <div className="flex justify-between text-sm font-black pt-1 border-t border-dashed border-slate-300">
                     <span>Balance Due:</span>
-                    <span className={bill.customerBalanceDue > 0 ? 'text-rose-700' : 'text-emerald-700'}>
-                      {formatCurrency(bill.customerBalanceDue)}
+                    <span className={`tabular-nums whitespace-nowrap ${bill.isHistorical ? 'text-slate-600' : bill.customerBalanceDue > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                      {bill.isHistorical ? 'Excluded (Historical)' : formatCurrency(bill.customerBalanceDue)}
                     </span>
                   </div>
                 </div>
@@ -3626,8 +3688,8 @@ _${localStorage.getItem('jainam_company_header_title') || 'Jainam ERP'}_`;
 
                 <div className="text-right">
                   <span className="text-slate-500 font-medium block">Outstanding Balance</span>
-                  <span className="text-base font-black text-rose-700">
-                    {formatCurrency(bill.customerBalanceDue)}
+                  <span className={`text-base font-black tabular-nums whitespace-nowrap ${bill.isHistorical ? 'text-slate-600' : 'text-rose-700'}`}>
+                    {bill.isHistorical ? 'Excluded (Historical)' : formatCurrency(bill.customerBalanceDue)}
                   </span>
                 </div>
               </div>
@@ -4239,23 +4301,31 @@ _${localStorage.getItem('jainam_company_header_title') || 'Jainam ERP'}_`;
                                 </div>
 
                                 <div className="flex items-center gap-2 flex-wrap text-xs">
-                                  {/* Original / Old Value */}
-                                  <div className="flex items-center gap-1.5 bg-rose-50 text-rose-950 px-2.5 py-1 rounded-lg border border-rose-200/90 font-medium">
-                                    <span className="text-[9px] uppercase font-black text-rose-600 tracking-wider">Original:</span>
-                                    <span className="font-semibold text-rose-900 line-through decoration-rose-400 decoration-2">
-                                      {diff.oldValue}
-                                    </span>
-                                  </div>
+                                  {diff.isActivity ? (
+                                    <div className="flex items-center gap-1.5 bg-indigo-50 text-indigo-900 px-2.5 py-1 rounded-lg border border-indigo-200/80 font-medium">
+                                      <span>{diff.newValue}</span>
+                                    </div>
+                                  ) : (
+                                    <>
+                                      {/* Original / Old Value */}
+                                      <div className="flex items-center gap-1.5 bg-rose-50 text-rose-950 px-2.5 py-1 rounded-lg border border-rose-200/90 font-medium">
+                                        <span className="text-[9px] uppercase font-black text-rose-600 tracking-wider">Original:</span>
+                                        <span className="font-semibold text-rose-900 line-through decoration-rose-400 decoration-2">
+                                          {diff.oldValue}
+                                        </span>
+                                      </div>
 
-                                  <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                      <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
 
-                                  {/* New Value */}
-                                  <div className="flex items-center gap-1.5 bg-emerald-50 text-emerald-950 px-2.5 py-1 rounded-lg border border-emerald-200/90 font-bold">
-                                    <span className="text-[9px] uppercase font-black text-emerald-600 tracking-wider">New Value:</span>
-                                    <span className="font-extrabold text-emerald-950">
-                                      {diff.newValue}
-                                    </span>
-                                  </div>
+                                      {/* New Value */}
+                                      <div className="flex items-center gap-1.5 bg-emerald-50 text-emerald-950 px-2.5 py-1 rounded-lg border border-emerald-200/90 font-bold">
+                                        <span className="text-[9px] uppercase font-black text-emerald-600 tracking-wider">New Value:</span>
+                                        <span className="font-extrabold text-emerald-950">
+                                          {diff.newValue}
+                                        </span>
+                                      </div>
+                                    </>
+                                  )}
                                 </div>
                               </div>
                             ))}

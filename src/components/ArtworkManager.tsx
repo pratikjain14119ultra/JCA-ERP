@@ -173,7 +173,7 @@ export const ArtworkManager: React.FC<Props> = ({
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
-            placeholder="Search by customer, CDR name, Dye Code (P-1, P-21), Size..."
+            placeholder="Search by customer, CDR name, Die Code (P-1, P-21), Size..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -205,7 +205,7 @@ export const ArtworkManager: React.FC<Props> = ({
             className="bg-white rounded-2xl border border-slate-200/90 shadow-sm hover:shadow-md transition-all overflow-hidden flex flex-col justify-between"
           >
             <div className="p-5 space-y-4">
-              {/* Header Badge & Dye Code */}
+              {/* Header Badge & Die Code */}
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <span className="inline-block text-[10px] font-extrabold uppercase tracking-wider text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md">
@@ -386,7 +386,7 @@ export const ArtworkManager: React.FC<Props> = ({
                 </div>
 
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Stereo Dye Code</label>
+                  <label className="block font-bold text-slate-700 mb-1">Stereo Die Code</label>
                   <input
                     type="text"
                     placeholder="e.g. P-1, P-21"

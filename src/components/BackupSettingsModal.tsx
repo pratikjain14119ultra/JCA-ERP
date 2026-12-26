@@ -779,7 +779,7 @@ export const BackupSettingsModal: React.FC<Props> = ({
                   type="text"
                   value={headerAddress}
                   onChange={(e) => setHeaderAddress(e.target.value)}
-                  placeholder="e.g. Plot 142, GIDC Phase III, Jamnagar - 361004 | Mob: +91 98250 12345"
+                  placeholder="e.g. Plot 142, GIDC Phase III, Valsad - 396001 | Mob: +91 98250 12345"
                   className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-3 py-1.5 text-xs focus:ring-1 focus:ring-teal-400 outline-none"
                 />
               </div>
@@ -826,7 +826,7 @@ export const BackupSettingsModal: React.FC<Props> = ({
                     {headerSubtitle || 'Industrial Packaging Material & Metal Hardware Supplies'}
                   </p>
                   <p className="text-[9px] text-slate-500 truncate">
-                    {headerAddress || 'GIDC Estate, Phase III, Jamnagar, Gujarat - 361004'}
+                    {headerAddress || 'GIDC Estate, Valsad, Gujarat - 396001'}
                   </p>
                 </div>
                 <div className="text-right shrink-0">

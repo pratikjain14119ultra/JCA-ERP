@@ -599,7 +599,7 @@ export const OrderTimelineWidget: React.FC<Props> = ({
                           </div>
 
                           <div className="bg-amber-50/80 p-2 rounded-xl border border-amber-200/80 text-amber-900">
-                            <span className="text-[9px] font-extrabold text-amber-700 uppercase block">Dye Code</span>
+                            <span className="text-[9px] font-extrabold text-amber-700 uppercase block">Die Code</span>
                             <span className="font-extrabold">{dyeCode}</span>
                           </div>
                         </div>

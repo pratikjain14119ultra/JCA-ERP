@@ -15,25 +15,30 @@ export const BillDetailActions: React.FC<BillDetailActionsProps> = ({ bill, cust
   return (
     <>
         <div className="sticky bottom-0 z-30 bg-[#FAF7F2] text-stone-800 p-3.5 -mx-6 -mb-6 mt-6 rounded-b-2xl border-t border-[#DFD8CC] shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
-          <div className="flex items-center gap-3 text-xs">
-            <div className="hidden md:flex items-center gap-2 pr-3 border-r border-[#DFD8CC]">
-              <span className="text-stone-500 font-medium">Invoice:</span>
-              <span className="font-mono font-black text-amber-800">#{bill.billNumber}</span>
+          <div className="flex items-center gap-3 text-xs min-w-0">
+            <div className="hidden md:flex items-center gap-2 pr-3 border-r border-[#DFD8CC] shrink-0">
+              <span className="text-stone-500 font-medium whitespace-nowrap">Invoice:</span>
+              <span className="font-mono font-black text-amber-800 whitespace-nowrap tabular-nums">#{bill.billNumber}</span>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="text-stone-500">Items:</span>
-              <strong className="text-stone-800">{bill.items?.length || 0}</strong>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-stone-500 whitespace-nowrap">Items:</span>
+              <strong className="text-stone-800 tabular-nums">{bill.items?.length || 0}</strong>
             </div>
-            <div className="flex items-center gap-2 pl-2 border-l border-[#DFD8CC]">
-              <span className="text-stone-500">Total:</span>
-              <strong className="text-emerald-700 font-black">{formatCurrency(bill.totalSaleAmount)}</strong>
+            <div className="flex items-center gap-2 pl-2 border-l border-[#DFD8CC] shrink-0">
+              <span className="text-stone-500 whitespace-nowrap">Total:</span>
+              <strong className="text-emerald-700 font-black whitespace-nowrap tabular-nums">{formatCurrency(bill.totalSaleAmount)}</strong>
             </div>
-            {bill.customerBalanceDue > 0 && (
-              <div className="flex items-center gap-2 pl-2 border-l border-[#DFD8CC]">
-                <span className="text-stone-500">Due:</span>
-                <strong className="text-rose-700 font-black">{formatCurrency(bill.customerBalanceDue)}</strong>
+            {bill.isHistorical ? (
+              <div className="flex items-center gap-2 pl-2 border-l border-[#DFD8CC] shrink-0">
+                <span className="text-stone-500 whitespace-nowrap">Due:</span>
+                <strong className="text-slate-600 font-bold whitespace-nowrap">Excluded (Historical)</strong>
               </div>
-            )}
+            ) : bill.customerBalanceDue > 0 ? (
+              <div className="flex items-center gap-2 pl-2 border-l border-[#DFD8CC] shrink-0">
+                <span className="text-stone-500 whitespace-nowrap">Due:</span>
+                <strong className="text-rose-700 font-black whitespace-nowrap tabular-nums">{formatCurrency(bill.customerBalanceDue)}</strong>
+              </div>
+            ) : null}
           </div>
 
           <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap justify-end">

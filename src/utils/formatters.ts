@@ -44,13 +44,21 @@ export function formatNumber(value: number, decimals: number = 2): string {
 
 export function formatDate(dateString: string): string {
   if (!dateString) return '-';
-  const date = new Date(dateString);
-  if (isNaN(date.getTime())) return dateString;
-  return new Intl.DateTimeFormat('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  }).format(date);
+  const trimmed = String(dateString).trim();
+  if (!trimmed) return '-';
+  // Already in DD-MM-YYYY format
+  if (/^\d{2}-\d{2}-\d{4}$/.test(trimmed)) return trimmed;
+  // ISO YYYY-MM-DD (optionally with time) — parse directly to avoid timezone shifts
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    return `${isoMatch[3]}-${isoMatch[2]}-${isoMatch[1]}`;
+  }
+  const date = new Date(trimmed);
+  if (isNaN(date.getTime())) return trimmed;
+  const dd = String(date.getDate()).padStart(2, '0');
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const yyyy = date.getFullYear();
+  return `${dd}-${mm}-${yyyy}`;
 }
 
 export function isOverdue(dueDateString: string, balanceDue: number): boolean {

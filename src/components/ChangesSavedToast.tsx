@@ -69,7 +69,7 @@ export const ChangesSavedToast: React.FC = () => {
           animate={{ opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' }}
           exit={{ opacity: 0, y: 12, scale: 0.95, filter: 'blur(2px)' }}
           transition={{ type: 'spring', stiffness: 420, damping: 26 }}
-          className="fixed bottom-6 right-6 z-[100] bg-slate-900/95 text-white border border-slate-700/80 shadow-2xl rounded-2xl p-3.5 px-4 flex items-center gap-3.5 max-w-sm pointer-events-auto backdrop-blur-md"
+          className="fixed bottom-20 right-6 z-[120] bg-slate-900/95 text-white border border-slate-700/80 shadow-2xl rounded-2xl p-3.5 px-4 flex items-center gap-3.5 max-w-sm pointer-events-auto backdrop-blur-md"
         >
           <div
             className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 shadow-xs border ${

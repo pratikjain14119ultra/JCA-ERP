@@ -58,6 +58,7 @@ import { recordRecentBulkAction } from './utils/recentActionsManager';
 import { checkAndTriggerAutoBackup } from './utils/autoBackupEngine';
 import { recordOfflineAction } from './components/OfflineSyncManager';
 import { formatCurrency, isOverdue } from './utils/formatters';
+import { computeProfitAndMargin, computeBalanceDue, computePaymentStatus, round2 } from './utils/billingMath';
 import {
   notifyStorageSynced,
   debouncedSaveToStorage,
@@ -1259,12 +1260,10 @@ export default function App() {
         : rawSavedBill.manufacturerPaidAmount || 0;
     const saleTotal = rawSavedBill.totalSaleAmount || 0;
     const costTotal = rawSavedBill.totalCostAmount || 0;
-    const dyeCost = rawSavedBill.stereoDyeCost || 0;
     const isHistorical = Boolean(rawSavedBill.isHistorical);
-    const custBal = isHistorical ? 0 : Math.max(0, saleTotal - custPaid);
-    const mfgBal = isHistorical ? 0 : Math.max(0, costTotal - mfgPaid);
-    const computedProfit = saleTotal > 0 ? saleTotal - costTotal - dyeCost : rawSavedBill.netProfit || 0;
-    const computedMargin = saleTotal > 0 ? Math.round((computedProfit / saleTotal) * 100) : 0;
+    const custBal = computeBalanceDue(saleTotal, custPaid, isHistorical);
+    const mfgBal = computeBalanceDue(costTotal, mfgPaid, isHistorical);
+    const { netProfit: computedProfit, profitMarginPercent: computedMargin } = computeProfitAndMargin(rawSavedBill);
 
     const savedBill: Bill = {
       ...rawSavedBill,
@@ -1273,20 +1272,10 @@ export default function App() {
       manufacturerPayments: mfgPayments,
       customerPaidAmount: custPaid,
       customerBalanceDue: custBal,
-      customerPaymentStatus:
-        isHistorical || saleTotal <= 0 || custBal === 0
-          ? 'fully_paid'
-          : custPaid > 0
-          ? 'partially_paid'
-          : 'unpaid',
+      customerPaymentStatus: computePaymentStatus(saleTotal, custPaid, isHistorical),
       manufacturerPaidAmount: mfgPaid,
       manufacturerBalanceDue: mfgBal,
-      manufacturerPaymentStatus:
-        isHistorical || costTotal <= 0 || mfgBal === 0
-          ? 'fully_paid'
-          : mfgPaid > 0
-          ? 'partially_paid'
-          : 'unpaid',
+      manufacturerPaymentStatus: computePaymentStatus(costTotal, mfgPaid, isHistorical),
       netProfit: computedProfit,
       profitMarginPercent: computedMargin,
     };
@@ -1495,38 +1484,43 @@ export default function App() {
         if (note.partyType === 'customer') {
           // Customer Credit Note reduces customer balance due & net profit; Debit Note increases them
           const signedDelta = note.type === 'credit_note' ? -amt : amt;
-          const nextBal = Math.max(0, (b.customerBalanceDue || 0) + signedDelta);
-          const nextProfit = (b.netProfit ?? (b.totalSaleAmount || 0) - (b.totalCostAmount || 0) - (b.stereoDyeCost || 0)) + signedDelta;
+          const nextBal = b.isHistorical ? 0 : Math.max(0, round2((b.customerBalanceDue || 0) + signedDelta));
+          const { netProfit: baseProfit, taxableSale } = computeProfitAndMargin(b);
+          const nextProfit = round2((b.netProfit ?? baseProfit) + signedDelta);
+          const nextMargin = taxableSale > 0 ? round2((nextProfit / taxableSale) * 100) : 0;
           return {
             ...b,
             customerBalanceDue: nextBal,
-            customerPaymentStatus:
-              (b.totalSaleAmount || 0) <= 0 || nextBal === 0
-                ? 'fully_paid'
-                : nextBal < (b.totalSaleAmount || 0)
-                ? 'partially_paid'
-                : 'unpaid',
+            customerPaymentStatus: b.isHistorical
+              ? 'fully_paid'
+              : (b.totalSaleAmount || 0) <= 0 || nextBal === 0
+              ? 'fully_paid'
+              : nextBal < (b.totalSaleAmount || 0)
+              ? 'partially_paid'
+              : 'unpaid',
             netProfit: nextProfit,
-            profitMarginPercent: (b.totalSaleAmount || 0) > 0 ? Math.round((nextProfit / b.totalSaleAmount) * 100) : 0,
+            profitMarginPercent: nextMargin,
           };
         } else {
           // Manufacturer Debit Note reduces vendor payable & increases net profit; Credit Note increases payable
           const payableDelta = note.type === 'debit_note' ? -amt : amt;
           const profitDelta = note.type === 'debit_note' ? amt : -amt;
-          const nextMfgBal = Math.max(0, (b.manufacturerBalanceDue || 0) + payableDelta);
-          const nextProfit = (b.netProfit ?? (b.totalSaleAmount || 0) - (b.totalCostAmount || 0) - (b.stereoDyeCost || 0)) + profitDelta;
+          const nextMfgBal = b.isHistorical ? 0 : Math.max(0, round2((b.manufacturerBalanceDue || 0) + payableDelta));
+          const { netProfit: baseProfit, taxableSale } = computeProfitAndMargin(b);
+          const nextProfit = round2((b.netProfit ?? baseProfit) + profitDelta);
+          const nextMargin = taxableSale > 0 ? round2((nextProfit / taxableSale) * 100) : 0;
           return {
             ...b,
             manufacturerBalanceDue: nextMfgBal,
-            manufacturerPaymentStatus:
-              (b.totalCostAmount || 0) <= 0 || nextMfgBal === 0
-                ? 'fully_paid'
-                : nextMfgBal < (b.totalCostAmount || 0)
-                ? 'partially_paid'
-                : 'unpaid',
+            manufacturerPaymentStatus: b.isHistorical
+              ? 'fully_paid'
+              : (b.totalCostAmount || 0) <= 0 || nextMfgBal === 0
+              ? 'fully_paid'
+              : nextMfgBal < (b.totalCostAmount || 0)
+              ? 'partially_paid'
+              : 'unpaid',
             netProfit: nextProfit,
-            profitMarginPercent:
-              (b.totalSaleAmount || 0) > 0 ? Math.round((nextProfit / b.totalSaleAmount) * 100) : 0,
+            profitMarginPercent: nextMargin,
           };
         }
       })
@@ -2301,8 +2295,10 @@ export default function App() {
                     subtotalCost: subCost,
                     gstAmountCost: gstCost,
                     totalCostAmount: totalCost,
-                    netProfit: totalSale - totalCost,
-                    profitMarginPercent: Math.round(((totalSale - totalCost) / totalSale) * 100),
+                    ...(() => {
+                      const p = computeProfitAndMargin({ subtotalSale: rawSub, subtotalCost: subCost });
+                      return { netProfit: p.netProfit, profitMarginPercent: p.profitMarginPercent };
+                    })(),
                     customerPaidAmount: 0,
                     customerBalanceDue: totalSale,
                     customerPaymentStatus: 'unpaid',

@@ -340,12 +340,16 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                     ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md ring-1 ring-blue-400'
                     : 'text-slate-400 hover:text-white hover:bg-slate-800'
                 }`}
-                title="A4 Standard Full Sheet (210 × 297 mm) - Standard Corporate Tax Invoice"
+                title={
+                  paperOrientation === 'landscape'
+                    ? 'A4 Standard Full Sheet Landscape (297 × 210 mm) - Standard Corporate Tax Invoice'
+                    : 'A4 Standard Full Sheet Portrait (210 × 297 mm) - Standard Corporate Tax Invoice'
+                }
               >
                 <FileText className="w-3.5 h-3.5 shrink-0" />
                 <span>A4 Layout</span>
-                <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-black/30 text-blue-100 font-bold hidden sm:inline">
-                  210×297
+                <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-black/30 text-blue-100 font-bold hidden sm:inline tabular-nums whitespace-nowrap">
+                  {paperOrientation === 'landscape' ? '297×210' : '210×297'}
                 </span>
               </button>
 
@@ -360,12 +364,16 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                     ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-md ring-1 ring-indigo-400'
                     : 'text-slate-400 hover:text-white hover:bg-slate-800'
                 }`}
-                title="A5 Compact Half Sheet (148 × 210 mm) - Fast Dispatch & Packaging Slip"
+                title={
+                  paperOrientation === 'landscape'
+                    ? 'A5 Compact Half Sheet Landscape (210 × 148 mm) - Fast Dispatch & Packaging Slip'
+                    : 'A5 Compact Half Sheet Portrait (148 × 210 mm) - Fast Dispatch & Packaging Slip'
+                }
               >
                 <FileBox className="w-3.5 h-3.5 shrink-0" />
                 <span>A5 Layout</span>
-                <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-black/30 text-indigo-100 font-bold hidden sm:inline">
-                  148×210
+                <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-black/30 text-indigo-100 font-bold hidden sm:inline tabular-nums whitespace-nowrap">
+                  {paperOrientation === 'landscape' ? '210×148' : '148×210'}
                 </span>
               </button>
 
@@ -573,7 +581,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         </div>
 
         {/* Scrollable Preview Canvas */}
-        <div className="py-5 px-4 overflow-y-auto overflow-x-auto flex-1 flex flex-col items-center bg-[#EFECE6] custom-scrollbar">
+        <div className="pt-5 pb-20 px-4 overflow-y-auto overflow-x-auto flex-1 min-h-0 flex flex-col items-center bg-[#EFECE6] custom-scrollbar">
           {/* Live Layout Guidance Banner */}
           <div
             style={{ maxWidth: sheetWidth }}
@@ -649,7 +657,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               transformOrigin: 'top center',
               transition: 'transform 0.15s ease-out',
             }}
-            className="w-full flex justify-center py-2"
+            className="w-full flex justify-center pt-2 pb-10 mb-6"
           >
             <div
               id="printable-invoice-sheet"
@@ -929,7 +937,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                           {bill.stereoDyeSale && bill.stereoDyeSale > 0 ? (
                             <tr className="border-b border-slate-300">
                               <td colSpan={3} className="p-1.5 text-right font-bold text-slate-700">
-                                Printing Cylinder / Stereo Dye Charge:
+                                Printing Cylinder / Stereo Die Charge:
                               </td>
                               <td colSpan={2} className="p-1.5 text-right font-black text-slate-900">
                                 {formatCurrency(bill.stereoDyeSale)}
@@ -1168,7 +1176,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                       <ol className="list-decimal list-inside text-[8.5px] text-slate-600 space-y-0.5">
                         <li>Goods once sold will not be taken back.</li>
                         <li>Interest @18% p.a. charged on overdue payments.</li>
-                        <li>Subject to Jamnagar Jurisdiction only.</li>
+                        <li>Subject to Valsad Jurisdiction only.</li>
                       </ol>
 
                       {/* Bank Details Box (Controlled by Print Settings) */}
@@ -1320,10 +1328,14 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
         {/* Sticky Footer Status Bar */}
         <div className="sticky bottom-0 z-20 bg-[#FAF7F2] text-stone-800 px-6 py-3 border-t border-[#DFD8CC] flex items-center justify-between shadow-lg shrink-0 no-print">
-          <div className="text-xs text-stone-500 font-medium hidden sm:flex items-center gap-3">
-            <span>Press <kbd className="px-1.5 py-0.5 bg-[#F5F2EB] border border-[#DFD8CC] rounded text-[11px] font-mono text-stone-700">Esc</kbd> to exit preview</span>
+          <div className="text-xs text-stone-500 font-medium hidden sm:flex items-center gap-3 min-w-0">
+            <span className="font-mono font-bold text-stone-800 whitespace-nowrap tabular-nums">
+              #{bill.billNumber}
+            </span>
             <span>•</span>
-            <span>Press <kbd className="px-1.5 py-0.5 bg-[#F5F2EB] border border-[#DFD8CC] rounded text-[11px] font-mono text-stone-700">Ctrl + P</kbd> to trigger browser print</span>
+            <span className="whitespace-nowrap">Press <kbd className="px-1.5 py-0.5 bg-[#F5F2EB] border border-[#DFD8CC] rounded text-[11px] font-mono text-stone-700">Esc</kbd> to exit preview</span>
+            <span>•</span>
+            <span className="whitespace-nowrap">Press <kbd className="px-1.5 py-0.5 bg-[#F5F2EB] border border-[#DFD8CC] rounded text-[11px] font-mono text-stone-700">Ctrl + P</kbd> to trigger browser print</span>
           </div>
 
           <div className="flex items-center gap-3 w-full sm:w-auto justify-end">

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { Bill, Party, LineItem, UnitType, TaxType, ManufacturerPaymentModeType, OrderStatus, CatalogProduct, DocumentAttachment } from '../types';
 import { formatCurrency, formatDate, calculateNextBillNumbers } from '../utils/formatters';
+import { computeBillTotals, computeBalanceDue } from '../utils/billingMath';
 import {
   type BillSeriesId,
   SERIES_META,
@@ -930,6 +931,7 @@ export const BillForm: React.FC<Props> = ({
 
   const [billSeries, setBillSeries] = useState<BillSeriesId>(initialSeries);
   const [roundOff, setRoundOff] = useState<number>(initialRefBill?.roundOff || 0);
+  const isSubmittingRef = React.useRef(false);
 
   const [masterRefNo, setMasterRefNo] = useState(
     initialIsPurchaseOnly
@@ -1005,6 +1007,31 @@ export const BillForm: React.FC<Props> = ({
   );
   const [custTaxType, setCustTaxType] = useState<TaxType>(initialRefBill?.customerTaxType || 'gst');
   const [autoEmailInvoice, setAutoEmailInvoice] = useState(() => isAutoEmailOnSaveEnabled());
+
+  // Keep active Invoice Series card, numbers, and dates synced whenever opening/switching an existing bill
+  useEffect(() => {
+    if (!initialBillToEdit) return;
+    const syncedSeries = getBillSeriesId(initialBillToEdit);
+    setBillSeries(syncedSeries);
+    setRoundOff(initialBillToEdit.roundOff || 0);
+    setCustTaxType(syncedSeries === 'series_2' ? 'non_gst' : (initialBillToEdit.customerTaxType || 'gst'));
+    const editIsPurchaseOnly =
+      initialBillToEdit.customerId === 'self_warehouse' ||
+      ((initialBillToEdit.totalSaleAmount || 0) <= 0 && (initialBillToEdit.totalCostAmount || 0) > 0);
+    setBillNumber(initialBillToEdit.billNumber || '');
+    setMasterRefNo(
+      editIsPurchaseOnly
+        ? initialBillToEdit.billNumber || initialBillToEdit.masterRefNo || ''
+        : initialBillToEdit.masterRefNo || initialBillToEdit.billNumber || ''
+    );
+    if (initialBillToEdit.date) {
+      setDate(initialBillToEdit.date);
+      setDateDisplay(formatDateDDMMYYYY(initialBillToEdit.date));
+    }
+    if (initialBillToEdit.isHistorical !== undefined) {
+      setIsHistorical(Boolean(initialBillToEdit.isHistorical));
+    }
+  }, [initialBillToEdit?.id]);
 
   // Manufacturer State
   const [mfgMode, setMfgMode] = useState<'saved' | 'new'>(
@@ -1781,23 +1808,31 @@ export const BillForm: React.FC<Props> = ({
     }
   };
 
-  // Compute Totals (including Stereo / Printing Cylinder Cost & Sale Billing)
-  const itemsSaleTotal = items.reduce((sum, i) => sum + i.sellAmount, 0);
-  const itemsCostTotal = items.reduce((sum, i) => sum + i.buyAmount, 0);
-
-  const subtotalSale = itemsSaleTotal + (Number(stereoDyeSale) || 0);
+  // Compute Totals via SSOT billingMath module (including Stereo / Printing Die Cost & Sale Billing)
   const isSeries2 = billSeries === 'series_2';
   const effectiveCustTaxType: TaxType = isSeries2 ? 'non_gst' : custTaxType;
-  const gstAmountSale = isSeries2 ? 0 : effectiveCustTaxType === 'gst' ? subtotalSale * 0.18 : 0;
-  const safeRoundOff = Number.isFinite(Number(roundOff)) ? Number(roundOff) : 0;
-  const totalSaleAmount = Math.max(0, subtotalSale + gstAmountSale + safeRoundOff);
-
-  const subtotalCost = itemsCostTotal + (Number(stereoDyeCost) || 0);
-  const gstAmountCost = isSeries2 ? 0 : mfgTaxType === 'gst' ? subtotalCost * 0.18 : 0;
-  const totalCostAmount = subtotalCost + gstAmountCost;
-
-  const netProfit = subtotalSale - subtotalCost;
-  const profitMarginPercent = subtotalSale > 0 ? Math.round((netProfit / subtotalSale) * 10000) / 100 : 0;
+  const computedTotals = computeBillTotals({
+    items,
+    stereoDyeSale,
+    stereoDyeCost,
+    isSeries2,
+    customerTaxType: effectiveCustTaxType,
+    manufacturerTaxType: mfgTaxType,
+    roundOff,
+  });
+  const {
+    itemsSaleTotal,
+    itemsCostTotal,
+    subtotalSale,
+    subtotalCost,
+    gstAmountSale,
+    gstAmountCost,
+    roundOff: safeRoundOff,
+    totalSaleAmount,
+    totalCostAmount,
+    netProfit,
+    profitMarginPercent,
+  } = computedTotals;
 
   const activeSeriesNextAuto = seriesSnapshot[billSeries].nextAuto;
   const isDuplicateInSeries = React.useMemo(
@@ -1822,8 +1857,8 @@ export const BillForm: React.FC<Props> = ({
     }
   };
 
-  const custBalDue = Math.max(0, totalSaleAmount - custAdvance);
-  const mfgBalDue = Math.max(0, totalCostAmount - mfgAdvance);
+  const custBalDue = computeBalanceDue(totalSaleAmount, custAdvance, false);
+  const mfgBalDue = computeBalanceDue(totalCostAmount, mfgAdvance, false);
 
   // Customer Credit Limit Calculation
   const activeCustomerCreditLimit =
@@ -1859,6 +1894,7 @@ export const BillForm: React.FC<Props> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingRef.current) return;
 
     // Validate Credit Limit Breach Prompt
     if (isCreditLimitExceeded) {
@@ -2112,22 +2148,29 @@ export const BillForm: React.FC<Props> = ({
       recordManualSeriesNumber(billSeries, savedBillObj.billNumber);
     }
 
-    onSaveBill(savedBillObj);
+    isSubmittingRef.current = true;
+    try {
+      onSaveBill(savedBillObj);
 
-    // Automatically email PDF invoice to customer if enabled
-    if (autoEmailInvoice && savedBillObj.customerEmail && savedBillObj.customerEmail.includes('@')) {
-      autoDispatchInvoiceEmail(savedBillObj, matchedCustomer || undefined, {
-        customNote: 'Auto-dispatched upon bill creation in Jainam ERP',
-      })
-        .then((res) => {
-          console.log('[Auto-Email] Invoice PDF dispatched successfully:', res);
+      // Automatically email PDF invoice to customer if enabled
+      if (autoEmailInvoice && savedBillObj.customerEmail && savedBillObj.customerEmail.includes('@')) {
+        autoDispatchInvoiceEmail(savedBillObj, matchedCustomer || undefined, {
+          customNote: 'Auto-dispatched upon bill creation in Jainam ERP',
         })
-        .catch((err) => {
-          console.warn('[Auto-Email] Dispatch encountered an issue:', err);
-        });
-    }
+          .then((res) => {
+            console.log('[Auto-Email] Invoice PDF dispatched successfully:', res);
+          })
+          .catch((err) => {
+            console.warn('[Auto-Email] Dispatch encountered an issue:', err);
+          });
+      }
 
-    onClose();
+      onClose();
+    } finally {
+      setTimeout(() => {
+        isSubmittingRef.current = false;
+      }, 600);
+    }
   };
 
   return (
@@ -2247,7 +2290,7 @@ export const BillForm: React.FC<Props> = ({
                 <div>
                   <h3 className="font-black text-sm text-slate-900 tracking-tight">Invoice Reference & Logistics</h3>
                   <p className="text-[11px] text-slate-500 font-medium">
-                    Master serial reference, invoice numbering, dates, stereo dye codes, and transport details
+                    Master serial reference, invoice numbering, dates, stereo die codes, and transport details
                   </p>
                 </div>
               </div>
@@ -2494,15 +2537,15 @@ export const BillForm: React.FC<Props> = ({
                 Historical Record (Before Go-Live Date)
               </div>
               <div className="text-[11px] text-slate-500">
-                Go-Live Date: <span className="font-mono font-semibold">{formatIsoToDDMMYYYY(effectiveGoLiveDate)}</span> · Stored for search, specs, dye codes &amp; PDF preview only. Excluded from live party balances &amp; stock adjustments.
+                Go-Live Date: <span className="font-mono font-semibold">{formatIsoToDDMMYYYY(effectiveGoLiveDate)}</span> · Stored for search, specs, die codes &amp; PDF preview only. Excluded from live party balances &amp; stock adjustments.
               </div>
             </div>
           </label>
 
-          {/* Transport & Stereo Dye Details Grid */}
+          {/* Transport & Stereo Die Details Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 bg-[#F4F6F6] p-3.5 rounded-xl border border-[#D8DCDD] text-xs">
             <div>
-              <label className="block font-bold text-[#243333] mb-1">Stereo Dye Code</label>
+              <label className="block font-bold text-[#243333] mb-1">Stereo Die Code</label>
               <input
                 type="text"
                 value={dyeCode}

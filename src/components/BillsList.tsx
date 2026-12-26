@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { AnimatePresence } from 'motion/react';
 import { Bill, Party } from '../types';
 import { formatCurrency, formatDate, isOverdue, getDaysOverdue } from '../utils/formatters';
+import { getBillMarginPercent } from '../utils/billingMath';
 import {
   Search,
   Plus,
@@ -603,12 +604,10 @@ export const BillsList: React.FC<Props> = ({
         ? true
         : (bill.customerCity || '').toLowerCase() === locationFilter.toLowerCase();
 
-    // Profit Margin Percentage Filter
+    // Profit Margin Percentage Filter (SSOT: taxable subtotalSale denominator)
     const matchesProfitMargin = (() => {
       if (profitMarginFilter === 'all') return true;
-      const margin = bill.profitMarginPercent !== undefined ? bill.profitMarginPercent : (
-        bill.totalSaleAmount > 0 ? ((bill.netProfit || 0) / bill.totalSaleAmount) * 100 : 0
-      );
+      const margin = getBillMarginPercent(bill);
       if (profitMarginFilter === 'loss') return margin < 0;
       if (profitMarginFilter === 'low_margin') return margin < 8;
       if (profitMarginFilter === 'below_target') return margin < 15;
@@ -633,14 +632,10 @@ export const BillsList: React.FC<Props> = ({
     );
   }).sort((a, b) => {
     if (sortBy === 'margin_asc') {
-      const mA = a.profitMarginPercent ?? (a.totalSaleAmount > 0 ? ((a.netProfit || 0) / a.totalSaleAmount) * 100 : 0);
-      const mB = b.profitMarginPercent ?? (b.totalSaleAmount > 0 ? ((b.netProfit || 0) / b.totalSaleAmount) * 100 : 0);
-      return mA - mB;
+      return getBillMarginPercent(a) - getBillMarginPercent(b);
     }
     if (sortBy === 'margin_desc') {
-      const mA = a.profitMarginPercent ?? (a.totalSaleAmount > 0 ? ((a.netProfit || 0) / a.totalSaleAmount) * 100 : 0);
-      const mB = b.profitMarginPercent ?? (b.totalSaleAmount > 0 ? ((b.netProfit || 0) / b.totalSaleAmount) * 100 : 0);
-      return mB - mA;
+      return getBillMarginPercent(b) - getBillMarginPercent(a);
     }
     if (sortBy === 'profit_asc') {
       return (a.netProfit || 0) - (b.netProfit || 0);

@@ -109,9 +109,9 @@ export const BillDetailPayments: React.FC<BillDetailPaymentsProps> = ({ autoSett
                   <span>Total Received:</span>
                   <span>{formatCurrency(bill.customerPaidAmount)}</span>
                 </div>
-                <div className="flex justify-between text-sm font-extrabold text-rose-700 bg-rose-50 p-2 rounded-lg">
+                <div className={`flex justify-between text-sm font-extrabold p-2 rounded-lg tabular-nums ${bill.isHistorical ? 'text-slate-700 bg-slate-100' : 'text-rose-700 bg-rose-50'}`}>
                   <span>Balance Due:</span>
-                  <span>{formatCurrency(bill.customerBalanceDue)}</span>
+                  <span className="whitespace-nowrap">{bill.isHistorical ? 'Excluded (Historical)' : formatCurrency(bill.customerBalanceDue)}</span>
                 </div>
 
                 <div className="pt-1">
@@ -279,9 +279,9 @@ export const BillDetailPayments: React.FC<BillDetailPaymentsProps> = ({ autoSett
                   <span>Total Paid to Mfg:</span>
                   <span>{formatCurrency(bill.manufacturerPaidAmount)}</span>
                 </div>
-                <div className="flex justify-between text-sm font-extrabold text-purple-900 bg-purple-50 p-2 rounded-lg">
+                <div className={`flex justify-between text-sm font-extrabold p-2 rounded-lg tabular-nums ${bill.isHistorical ? 'text-slate-700 bg-slate-100' : 'text-purple-900 bg-purple-50'}`}>
                   <span>Balance Payable:</span>
-                  <span>{formatCurrency(bill.manufacturerBalanceDue)}</span>
+                  <span className="whitespace-nowrap">{bill.isHistorical ? 'Excluded (Historical)' : formatCurrency(bill.manufacturerBalanceDue)}</span>
                 </div>
               </div>
 
@@ -445,18 +445,22 @@ export const BillDetailPayments: React.FC<BillDetailPaymentsProps> = ({ autoSett
                 </div>
                 <div className="text-right">
                   <div className="text-[10px] text-emerald-700 font-semibold">Balance Due</div>
-                  <div className="text-xs font-bold text-emerald-900">{formatCurrency(bill.customerBalanceDue || 0)}</div>
+                  <div className="text-xs font-bold text-emerald-900 tabular-nums whitespace-nowrap">
+                    {bill.isHistorical ? 'Excluded (Historical)' : formatCurrency(bill.customerBalanceDue || 0)}
+                  </div>
                 </div>
               </div>
 
               <div className="flex items-center justify-between p-2.5 bg-purple-50/70 border border-purple-100 rounded-lg">
                 <div>
                   <div className="text-[10px] font-extrabold uppercase text-purple-800">Total Mfg Settlements</div>
-                  <div className="text-sm font-black text-purple-900 mt-0.5">{formatCurrency(bill.manufacturerPaidAmount || 0)}</div>
+                  <div className="text-sm font-black text-purple-900 mt-0.5 tabular-nums">{formatCurrency(bill.manufacturerPaidAmount || 0)}</div>
                 </div>
                 <div className="text-right">
                   <div className="text-[10px] text-purple-700 font-semibold">Payable Left</div>
-                  <div className="text-xs font-bold text-purple-900">{formatCurrency(bill.manufacturerBalanceDue || 0)}</div>
+                  <div className="text-xs font-bold text-purple-900 tabular-nums whitespace-nowrap">
+                    {bill.isHistorical ? 'Excluded (Historical)' : formatCurrency(bill.manufacturerBalanceDue || 0)}
+                  </div>
                 </div>
               </div>
 

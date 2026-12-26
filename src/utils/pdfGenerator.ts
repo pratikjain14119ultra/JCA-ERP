@@ -673,7 +673,7 @@ export function createBillInvoicePdfDoc(bill: Bill, party?: Party): jsPDF {
     ]);
 
     if (bill.stereoDyeSale && bill.stereoDyeSale > 0) {
-      estRows.push(['*', 'Printing Cylinder / Stereo Dye Charge', '1 Job', formatCurrency(bill.stereoDyeSale), formatCurrency(bill.stereoDyeSale)]);
+      estRows.push(['*', 'Printing Cylinder / Stereo Die Charge', '1 Job', formatCurrency(bill.stereoDyeSale), formatCurrency(bill.stereoDyeSale)]);
     }
 
     autoTable(doc, {
@@ -811,7 +811,7 @@ export function createBillInvoicePdfDoc(bill: Bill, party?: Party): jsPDF {
   if (bill.stereoDyeSale && bill.stereoDyeSale > 0) {
     itemRows.push([
       '*',
-      'Printing Cylinder / Stereo Dye Charge',
+      'Printing Cylinder / Stereo Die Charge',
       '1 Job',
       formatCurrency(bill.stereoDyeSale),
       formatCurrency(bill.stereoDyeSale),

@@ -831,9 +831,9 @@ export const SqliteCostingHub: React.FC<Props> = ({ bills, onSelectBill, onNotif
                 <table className="w-full text-left text-xs border-collapse">
                   <thead>
                     <tr className="bg-slate-100 text-slate-600 border-b border-slate-200">
-                      <th className="p-2.5">Dye Code</th>
+                      <th className="p-2.5">Die Code</th>
                       <th className="p-2.5">Party</th>
-                      <th className="p-2.5 text-right">Dye Cost</th>
+                      <th className="p-2.5 text-right">Die Cost</th>
                       <th className="p-2.5 text-right">Billed to Cust</th>
                       <th className="p-2.5 text-right">Net Recovery</th>
                     </tr>
