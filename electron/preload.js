@@ -26,14 +26,34 @@ contextBridge.exposeInMainWorld('electronAPI', {
   downloadUpdate: () => ipcRenderer.invoke('download-update'),
   quitAndInstall: () => ipcRenderer.invoke('quit-and-install'),
   applyAppUpdate: () => ipcRenderer.send('apply-app-update'),
-  onUpdateAvailable: (callback) =>
-    ipcRenderer.on('update-available', (_event, value) => callback(value)),
-  onAppUpdateDownloading: (callback) =>
-    ipcRenderer.on('app-update-downloading', (_event, value) => callback(value)),
-  onUpdateProgress: (callback) =>
-    ipcRenderer.on('download-progress', (_event, value) => callback(value)),
-  onUpdateDownloaded: (callback) =>
-    ipcRenderer.on('update-downloaded', (_event, value) => callback(value)),
-  onAppUpdateReady: (callback) =>
-    ipcRenderer.on('app-update-ready', (_event, value) => callback(value)),
+  onUpdateAvailable: (callback) => {
+    const handler = (_event, value) => callback(value);
+    ipcRenderer.on('update-available', handler);
+    return () => ipcRenderer.removeListener('update-available', handler);
+  },
+  onAppUpdateDownloading: (callback) => {
+    const handler = (_event, value) => callback(value);
+    ipcRenderer.on('app-update-downloading', handler);
+    return () => ipcRenderer.removeListener('app-update-downloading', handler);
+  },
+  onUpdateProgress: (callback) => {
+    const handler = (_event, value) => callback(value);
+    ipcRenderer.on('download-progress', handler);
+    return () => ipcRenderer.removeListener('download-progress', handler);
+  },
+  onUpdateDownloaded: (callback) => {
+    const handler = (_event, value) => callback(value);
+    ipcRenderer.on('update-downloaded', handler);
+    return () => ipcRenderer.removeListener('update-downloaded', handler);
+  },
+  onAppUpdateReady: (callback) => {
+    const handler = (_event, value) => callback(value);
+    ipcRenderer.on('app-update-ready', handler);
+    return () => ipcRenderer.removeListener('app-update-ready', handler);
+  },
+  onUpdateError: (callback) => {
+    const handler = (_event, value) => callback(value);
+    ipcRenderer.on('update-error', handler);
+    return () => ipcRenderer.removeListener('update-error', handler);
+  },
 });

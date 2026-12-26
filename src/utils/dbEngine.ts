@@ -4,6 +4,8 @@
  * automated daily snapshot backups, encryption bridges, checksum integrity, and storage quota guardrails.
  */
 
+import { CURRENT_APP_VERSION } from './VersionManager';
+
 export interface SystemConfigFlags {
   enableGstModule: boolean;
   enableNonGstVault: boolean;
@@ -88,7 +90,7 @@ export function createBackupSnapshot(dataPayload: any): BackupSnapshot {
   const snapshot: BackupSnapshot = {
     id: 'SNAP_' + Date.now(),
     timestamp: new Date().toISOString(),
-    version: '2.5.2',
+    version: CURRENT_APP_VERSION,
     checksum: calculateChecksum(dataPayload),
     recordCounts: {
       bills: dataPayload.bills?.length || 0,

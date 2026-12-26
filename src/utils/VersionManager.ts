@@ -14,13 +14,15 @@ export interface VersionInfo {
   forceUpdate?: boolean;
 }
 
-export const CURRENT_APP_VERSION = '2.5.3';
-export const DEFAULT_MANIFEST_URL = 'https://updates.jainamerp.com/releases/version.json';
+export const CURRENT_APP_VERSION = '2.5.4';
+export const DEFAULT_MANIFEST_URL = 'https://api.github.com/repos/pratikjain14119ultra/JCA-ERP/releases/latest';
+export const GITHUB_RELEASES_PAGE_URL = 'https://github.com/pratikjain14119ultra/JCA-ERP/releases/latest';
 
-/** Compare two semver strings (e.g., "2.5.1" vs "2.5.0"). Returns 1 if v1 > v2, -1 if v1 < v2, 0 if equal */
+/** Compare two semver strings (e.g., "2.5.3" vs "2.5.2"). Returns 1 if v1 > v2, -1 if v1 < v2, 0 if equal */
 export function compareVersions(v1: string, v2: string): number {
-  const p1 = v1.split('.').map((n) => parseInt(n, 10) || 0);
-  const p2 = v2.split('.').map((n) => parseInt(n, 10) || 0);
+  const clean = (v: string) => String(v || '0.0.0').replace(/^v/i, '').split('-')[0];
+  const p1 = clean(v1).split('.').map((n) => parseInt(n, 10) || 0);
+  const p2 = clean(v2).split('.').map((n) => parseInt(n, 10) || 0);
   const maxLen = Math.max(p1.length, p2.length);
 
   for (let i = 0; i < maxLen; i++) {
@@ -32,54 +34,95 @@ export function compareVersions(v1: string, v2: string): number {
   return 0;
 }
 
-/** Simulated mock remote version info for offline testing / demonstration */
+/** Fallback release info metadata synced with CURRENT_APP_VERSION */
 export const MOCK_REMOTE_VERSION_INFO: VersionInfo = {
-  version: '2.5.2',
-  releaseDate: '2026-08-04',
+  version: CURRENT_APP_VERSION,
+  releaseDate: '2026-12-25',
   releaseNotes: [
-    '⚡ Enhanced Low Stock Alert Widget with customizable threshold limiters',
-    '🛡️ Improved local storage encryption vault & offline backup JSON exporter',
-    '📊 Instant GST HSN auto-calculation for HM-HDPE & Laminated Poly Pouches',
-    '📱 Updated Desktop .exe installer manifest & standalone packaging kit',
-    '🤖 AI Employee Agent Hub with observable background execution stream',
+    'Verified GitHub Releases auto-update feed via softprops/action-gh-release',
+    'Improved local storage encryption vault & offline backup JSON exporter',
+    'Real Gemini Vision OCR with multi-row invoice extraction and vendor invoice preservation',
+    'Strict 3-Series GST / Vault / Master routing & Go-Live historical backfill guardrails',
+    'Generalized Cost & Margin Calculator, Unit Converter, and Design Files & Assets modules',
   ],
   detailedNotes: [
     {
       category: 'Features',
       items: [
-        'Desktop .exe Installer Kit compilation in Admin Control Hub',
+        'GitHub Releases desktop .exe installer publishing pipeline',
         'Automatic startup schema validator and self-repair sentinel',
         'Direct CSV Activity Log Export for tamper-proof audit trails',
-      ],
-    },
-    {
-      category: 'AI Employees',
-      items: [
-        'Dedicated AI Agent Dashboard with live status monitoring',
-        'Observable execution metrics for Smart Suggestions & Auto-Backup',
-        'Autonomous WhatsApp watermarking and CorelDRAW vector queue',
       ],
     },
     {
       category: 'Security & Core',
       items: [
         'Non-destructive database migration with zero-data-loss rollback',
-        'Read-Only app freeze guard during live patch installation',
+        'Read-Only safety guard released cleanly on transfer failure or completion',
         'Granular 15-module RBAC with immediate session auto-lock',
       ],
     },
     {
       category: 'Bug Fixes',
       items: [
-        'Fixed decimal rounding discrepancies in transport bilty GST invoices',
-        'Resolved duplicate party name group detection in Storage Diagnostics',
+        'Fixed desktop auto-updater version comparison and IPC listener cleanup',
+        'Fixed startup persistence hydration guard against empty disk overwrite',
+        'Unified strict Series 1 / Series 2 Vault classifier across Dashboard and Reports',
       ],
     },
   ],
-  downloadUrl: 'https://updates.jainamerp.com/releases/JainamERP_Setup_v2.5.2.exe',
-  patchUrl: 'https://updates.jainamerp.com/releases/patch-v2.5.2.json',
+  downloadUrl: GITHUB_RELEASES_PAGE_URL,
   forceUpdate: false,
 };
+
+function parseRemoteManifest(payload: any): VersionInfo | null {
+  if (!payload || typeof payload !== 'object') return null;
+
+  // Standard GitHub Releases API shape
+  if (typeof payload.tag_name === 'string') {
+    const cleanVersion = payload.tag_name.replace(/^v/i, '').trim();
+    const notes = typeof payload.body === 'string' && payload.body.trim()
+      ? payload.body
+          .split(/\r?\n/)
+          .map((line: string) => line.replace(/^[-*#•>\s]+/, '').trim())
+          .filter(Boolean)
+          .slice(0, 12)
+      : [`Release v${cleanVersion} published on GitHub Releases.`];
+    const exeAsset = Array.isArray(payload.assets)
+      ? payload.assets.find((a: any) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.exe'))
+      : null;
+
+    return {
+      version: cleanVersion,
+      releaseDate: typeof payload.published_at === 'string'
+        ? payload.published_at.slice(0, 10)
+        : new Date().toISOString().slice(0, 10),
+      releaseNotes: notes,
+      downloadUrl: exeAsset?.browser_download_url || payload.html_url || GITHUB_RELEASES_PAGE_URL,
+      forceUpdate: false,
+    };
+  }
+
+  // Generic JSON manifest shape
+  if (typeof payload.version === 'string' && payload.version.trim()) {
+    return {
+      version: payload.version.replace(/^v/i, '').trim(),
+      releaseDate: payload.releaseDate || new Date().toISOString().slice(0, 10),
+      releaseNotes: Array.isArray(payload.releaseNotes)
+        ? payload.releaseNotes
+        : typeof payload.releaseNotes === 'string'
+          ? [payload.releaseNotes]
+          : ['Performance, reliability, and security improvements.'],
+      detailedNotes: payload.detailedNotes,
+      downloadUrl: payload.downloadUrl || GITHUB_RELEASES_PAGE_URL,
+      patchUrl: payload.patchUrl,
+      minRequiredVersion: payload.minRequiredVersion,
+      forceUpdate: Boolean(payload.forceUpdate),
+    };
+  }
+
+  return null;
+}
 
 export function isAppInReadOnlyMode(): boolean {
   return sessionStorage.getItem('jainam_readonly_mode') === 'true';
@@ -96,48 +139,79 @@ export function setAppReadOnlyMode(enabled: boolean): void {
 
 export const VersionManager = {
   getCurrentVersion(): string {
-    return localStorage.getItem('jainam_app_version') || CURRENT_APP_VERSION;
+    return CURRENT_APP_VERSION;
   },
 
   getManifestUrl(): string {
-    return localStorage.getItem('jainam_version_manifest_url') || DEFAULT_MANIFEST_URL;
+    const saved = localStorage.getItem('jainam_version_manifest_url');
+    if (saved && !saved.includes('updates.jainamerp.com')) {
+      return saved;
+    }
+    return DEFAULT_MANIFEST_URL;
   },
 
   setManifestUrl(url: string): void {
     localStorage.setItem('jainam_version_manifest_url', url);
   },
 
-  /** Check remote JSON manifest for updates */
+  /** Check remote release feed (GitHub Releases API or custom JSON manifest) */
   async checkForUpdates(customUrl?: string): Promise<{
     hasUpdate: boolean;
     latest: VersionInfo;
     current: string;
     isSimulated?: boolean;
+    error?: string;
   }> {
     const current = this.getCurrentVersion();
     const manifestUrl = customUrl || this.getManifestUrl();
 
     try {
-      // Attempt real network fetch with a 4-second timeout
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 4000);
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
 
       const response = await fetch(manifestUrl, {
         signal: controller.signal,
-        headers: { Accept: 'application/json' },
+        headers: { Accept: 'application/vnd.github+json, application/json' },
       });
       clearTimeout(timeoutId);
 
       if (response.ok) {
-        const remoteInfo: VersionInfo = await response.json();
-        const hasUpdate = compareVersions(remoteInfo.version, current) > 0;
-        return { hasUpdate, latest: remoteInfo, current };
+        const rawPayload = await response.json();
+        const remoteInfo = parseRemoteManifest(rawPayload);
+        if (remoteInfo) {
+          const hasUpdate = compareVersions(remoteInfo.version, current) > 0;
+          return { hasUpdate, latest: remoteInfo, current };
+        }
+      } else if (response.status !== 404) {
+        return {
+          hasUpdate: false,
+          latest: {
+            version: current,
+            releaseDate: new Date().toISOString().slice(0, 10),
+            releaseNotes: ['Unable to verify latest release right now.'],
+          },
+          current,
+          error: `Release server returned HTTP ${response.status}.`,
+        };
       }
-    } catch (err) {
-      console.warn('VersionManager: Remote fetch failed or timed out. Checking simulated demo update state.', err);
+    } catch (err: any) {
+      console.warn('VersionManager: Remote fetch failed or timed out.', err);
+      const simulatedEnabled = localStorage.getItem('jainam_simulated_update_available') === 'true';
+      if (!simulatedEnabled) {
+        return {
+          hasUpdate: false,
+          latest: {
+            version: current,
+            releaseDate: new Date().toISOString().slice(0, 10),
+            releaseNotes: ['Offline or unable to reach GitHub Releases. Current build remains active.'],
+          },
+          current,
+          error: err?.name === 'AbortError' ? 'Update check timed out.' : 'Unable to reach update server.',
+        };
+      }
     }
 
-    // Fallback: Check if user toggled simulated update in local storage for testing
+    // Optional offline simulation flag for testing
     const simulatedEnabled = localStorage.getItem('jainam_simulated_update_available') === 'true';
     if (simulatedEnabled) {
       const hasUpdate = compareVersions(MOCK_REMOTE_VERSION_INFO.version, current) > 0;
@@ -149,23 +223,22 @@ export const VersionManager = {
       };
     }
 
-    // Default return when no update is found
     return {
       hasUpdate: false,
       latest: {
         version: current,
         releaseDate: new Date().toISOString().slice(0, 10),
         releaseNotes: ['Current app build is fully up to date.'],
+        downloadUrl: GITHUB_RELEASES_PAGE_URL,
       },
       current,
     };
   },
 
-  /** Apply web patch update */
+  /** Apply web patch update (reloads latest deployed assets) */
   applyWebPatch(version: string): void {
     localStorage.setItem('jainam_app_version', version);
     localStorage.removeItem('jainam_simulated_update_available');
-    // Trigger window location reload to clear cache and boot latest assets
     window.location.reload();
   },
 };

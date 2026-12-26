@@ -1,5 +1,6 @@
 import { saveAutoSnapshot } from './snapshotManager';
 import { createBackupSnapshot } from './dbEngine';
+import { CURRENT_APP_VERSION } from './VersionManager';
 
 export const AUTO_BACKUP_ENABLED_KEY = 'jainam_auto_backup_enabled';
 export const LAST_AUTO_BACKUP_TIME_KEY = 'jainam_last_auto_download_backup_timestamp';
@@ -46,7 +47,7 @@ export function executeBackupDownload(appData: any, triggerType: '24h_auto' | 'm
   // Create full structured backup payload
   const backupPayload = {
     appName: 'Jainam ERP (JCA Services)',
-    version: '2.5.2',
+    version: CURRENT_APP_VERSION,
     exportDate: timestampStr,
     backupType: triggerType === '24h_auto' ? 'Automated 24-Hour Snapshot' : 'Manual User Backup',
     bills: appData.bills || [],

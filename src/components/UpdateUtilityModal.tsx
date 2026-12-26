@@ -33,6 +33,7 @@ import {
   MigrationLog,
 } from '../utils/migrationUtility';
 import { saveAutoSnapshot } from '../utils/snapshotManager';
+import { CURRENT_APP_VERSION, VersionManager, GITHUB_RELEASES_PAGE_URL } from '../utils/VersionManager';
 
 interface Props {
   isOpen: boolean;
@@ -57,13 +58,15 @@ export const UpdateUtilityModal: React.FC<Props> = ({
 
   // Updater State
   const [updateStatus, setUpdateStatus] = useState<
-    'idle' | 'checking' | 'downloading' | 'downloaded' | 'error'
+    'idle' | 'checking' | 'downloading' | 'downloaded' | 'up_to_date' | 'error'
   >('idle');
   const [downloadProgress, setDownloadProgress] = useState<number>(0);
-  const [downloadSpeed, setDownloadSpeed] = useState<string>('2.4 MB/s');
-  const [downloadedBytes, setDownloadedBytes] = useState<string>('42.8 MB / 85.6 MB');
-  const [targetVersion, setTargetVersion] = useState<string>('v2.5.2');
+  const [downloadSpeed, setDownloadSpeed] = useState<string>('—');
+  const [downloadedBytes, setDownloadedBytes] = useState<string>('Waiting for stream...');
+  const [targetVersion, setTargetVersion] = useState<string>(`v${CURRENT_APP_VERSION}`);
   const [updateNotes, setUpdateNotes] = useState<string[]>([]);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [downloadUrl, setDownloadUrl] = useState<string>(GITHUB_RELEASES_PAGE_URL);
 
   // Migration State
   const [currentVersion, setCurrentVersion] = useState<string>('v1.0');
@@ -76,9 +79,10 @@ export const UpdateUtilityModal: React.FC<Props> = ({
     setCurrentVersion(getSchemaVersion());
     setHistoryLogs(getMigrationHistory());
 
+    const unsubscribers: Array<() => void> = [];
     // Listen for Electron auto-updater IPC events if present
     if (typeof window !== 'undefined' && window.electronAPI) {
-      window.electronAPI.onUpdateProgress?.((progress: any) => {
+      const unsubProg = window.electronAPI.onUpdateProgress?.((progress: any) => {
         setUpdateStatus('downloading');
         setDownloadProgress(Math.round(progress.percent || 0));
         setDownloadSpeed(`${((progress.bytesPerSecond || 0) / 1048576).toFixed(1)} MB/s`);
@@ -88,45 +92,79 @@ export const UpdateUtilityModal: React.FC<Props> = ({
           ).toFixed(1)} MB`
         );
       });
+      if (typeof unsubProg === 'function') unsubscribers.push(unsubProg);
 
-      window.electronAPI.onUpdateDownloaded?.((info: any) => {
+      const unsubDone = window.electronAPI.onUpdateDownloaded?.((info: any) => {
         setUpdateStatus('downloaded');
         setDownloadProgress(100);
         if (info?.version) setTargetVersion(`v${info.version}`);
       });
+      if (typeof unsubDone === 'function') unsubscribers.push(unsubDone);
+
+      const unsubErr = window.electronAPI.onUpdateError?.((err) => {
+        setUpdateStatus('error');
+        setUpdateError(typeof err === 'string' ? err : err?.message || 'Unable to download update.');
+      });
+      if (typeof unsubErr === 'function') unsubscribers.push(unsubErr);
     }
+
+    return () => {
+      unsubscribers.forEach((fn) => fn());
+    };
   }, [isOpen]);
 
   if (!isOpen) return null;
 
-  // Simulate Check For Updates
-  const handleCheckForUpdates = () => {
+  // Real Check For Updates (Electron auto-updater or GitHub Releases API)
+  const handleCheckForUpdates = async () => {
     setUpdateStatus('checking');
-    setTimeout(() => {
-      setUpdateStatus('downloading');
-      setTargetVersion('v2.5.2');
-      setUpdateNotes([
-        'Zero Data-Loss SQLite persistent storage outside application folder (userData).',
-        'Enterprise Invoice Designer with A4 & A5 layout print media query isolation.',
-        'Dynamic Flexible Packaging Converter (Kg ↔ Pcs by Micron & Gauge).',
-        'Silent In-App Auto-Updater with non-disruptive background fetch.',
-      ]);
+    setUpdateError(null);
+    setDownloadProgress(0);
 
-      // Simulate smooth progress in web sandbox
-      let currentProg = 0;
-      const interval = setInterval(() => {
-        currentProg += Math.floor(Math.random() * 18) + 12;
-        if (currentProg >= 100) {
-          clearInterval(interval);
-          setDownloadProgress(100);
-          setDownloadedBytes('85.6 MB / 85.6 MB');
-          setUpdateStatus('downloaded');
-        } else {
-          setDownloadProgress(currentProg);
-          setDownloadedBytes(`${((currentProg / 100) * 85.6).toFixed(1)} MB / 85.6 MB`);
+    try {
+      if (window.electronAPI?.checkForUpdates) {
+        const desktopRes = await window.electronAPI.checkForUpdates();
+        if (desktopRes?.error) {
+          setUpdateStatus('error');
+          setUpdateError(desktopRes.error);
+          return;
         }
-      }, 400);
-    }, 900);
+        if (desktopRes?.hasUpdate) {
+          setTargetVersion(`v${desktopRes.version || CURRENT_APP_VERSION}`);
+          setUpdateNotes(desktopRes.releaseNotes || ['New desktop release available.']);
+          setUpdateStatus('downloading');
+          setDownloadedBytes('Connecting to GitHub Releases...');
+          const dlRes = await window.electronAPI.downloadUpdate?.();
+          if (dlRes && !dlRes.success) {
+            setUpdateStatus('error');
+            setUpdateError(dlRes.error || 'Failed to download update package.');
+          }
+          return;
+        }
+        setUpdateStatus('up_to_date');
+        setTargetVersion(`v${desktopRes?.currentVersion || CURRENT_APP_VERSION}`);
+        return;
+      }
+
+      const webRes = await VersionManager.checkForUpdates();
+      if (webRes.error) {
+        setUpdateStatus('error');
+        setUpdateError(webRes.error);
+        return;
+      }
+      if (webRes.hasUpdate) {
+        setTargetVersion(`v${webRes.latest.version}`);
+        setUpdateNotes(webRes.latest.releaseNotes || []);
+        setDownloadUrl(webRes.latest.downloadUrl || GITHUB_RELEASES_PAGE_URL);
+        setUpdateStatus('downloaded');
+      } else {
+        setTargetVersion(`v${webRes.current}`);
+        setUpdateStatus('up_to_date');
+      }
+    } catch (err: any) {
+      setUpdateStatus('error');
+      setUpdateError(err?.message || 'Unable to check for updates.');
+    }
   };
 
   // Restart & Install Update
@@ -257,9 +295,9 @@ export const UpdateUtilityModal: React.FC<Props> = ({
                     <Download className="w-6 h-6" />
                   </div>
                   <div>
-                    <h4 className="font-black text-slate-800 text-sm">Installed Version: v2.5.2</h4>
+                    <h4 className="font-black text-slate-800 text-sm">Installed Version: v{CURRENT_APP_VERSION}</h4>
                     <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-                      Click below to check for the latest verified release on the Jainam ERP update server.
+                      Click below to check GitHub Releases for the latest verified build of Jainam ERP.
                     </p>
                   </div>
                   <button
@@ -374,6 +412,59 @@ export const UpdateUtilityModal: React.FC<Props> = ({
                       <RotateCcw className="w-4 h-4" />
                       <span>➔ Restart Now</span>
                     </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Status 5: Up to Date */}
+              {updateStatus === 'up_to_date' && (
+                <div className="p-6 bg-emerald-50 rounded-3xl border border-emerald-200 text-center space-y-3">
+                  <CheckCircle2 className="w-10 h-10 text-emerald-600 mx-auto" />
+                  <div>
+                    <h4 className="font-black text-emerald-950 text-sm">You're Up to Date ({targetVersion})</h4>
+                    <p className="text-xs text-emerald-800 mt-1">
+                      Installed version matches the latest published release on GitHub Releases.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCheckForUpdates}
+                    className="px-4 py-2 bg-white hover:bg-emerald-100 text-emerald-900 border border-emerald-300 font-bold text-xs rounded-xl cursor-pointer inline-flex items-center gap-1.5"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Check Again</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Status 6: Error */}
+              {updateStatus === 'error' && (
+                <div className="p-6 bg-rose-50 rounded-3xl border border-rose-200 text-center space-y-3">
+                  <AlertTriangle className="w-10 h-10 text-rose-600 mx-auto" />
+                  <div>
+                    <h4 className="font-black text-rose-950 text-sm">Update Check Failed</h4>
+                    <p className="text-xs text-rose-800 mt-1 max-w-md mx-auto">
+                      {updateError || 'Unable to reach GitHub Releases. Your local data remains completely safe.'}
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCheckForUpdates}
+                      className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs rounded-xl cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Retry Check</span>
+                    </button>
+                    <a
+                      href={downloadUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-4 py-2 bg-white hover:bg-rose-100 text-rose-900 border border-rose-300 font-bold text-xs rounded-xl inline-flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Open Releases</span>
+                    </a>
                   </div>
                 </div>
               )}

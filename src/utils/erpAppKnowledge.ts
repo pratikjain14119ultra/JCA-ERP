@@ -438,9 +438,9 @@ export const GUIDED_TOURS: GuidedTour[] = [
     steps: [
       {
         stepNumber: 1,
-        title: 'Open the Bag Price Calculator',
+        title: 'Open the Cost & Margin Calculator',
         description: 'Open the calculator from the Operations & Utilities section of the sidebar or click below.',
-        actionLabel: 'Open Bag Calculator',
+        actionLabel: 'Open Cost & Margin Calculator',
         actionType: 'modal',
         actionTarget: 'bag_calculator',
       },
@@ -636,11 +636,11 @@ export function queryERPAppKnowledge(userQuery: string): {
   // 6. Bag Calculation & Gauge
   if (query.includes('gauge') || query.includes('micron') || query.includes('calculator') || query.includes('weight') || query.includes('kg to pcs') || query.includes('bag size')) {
     return {
-      reply: `### Packaging Bag Weight & Price Calculator:\n\n• **Formula**: Weight per bag depends on \`Width (in) × Length (in) × Gauge / Constant\` adjusted for polymer density (HM-HDPE: ~0.95 vs LDPE: ~0.92).\n• **Conversion Ratio**: 1 Micron = 4 Gauge (e.g. 250 Gauge = 62.5 Microns; 235 Microns = 940 Gauge).\n• **Calculator Tool**: Launch the **Bag Weight & Price Calculator** from the sidebar to calculate:\n  - Piece weight in grams\n  - Number of bags per 1 Kilogram\n  - Raw material cost per 1000 bags based on virgin granule rate\n  - Recommended sales pricing with target profit margins!`,
+      reply: `### Cost & Margin Calculator:\n\n• **Formula**: Supports general Cost Rate, Qty, Unit Weight, Overhead, Margin %, and GST calculations.\n• **Conversion Ratio**: Also supports packaging density conversions (1 Micron = 4 Gauge) when needed.\n• **Calculator Tool**: Launch the **Cost & Margin Calculator** from the sidebar to calculate:\n  - Unit weight and cost per unit\n  - Output quantity per base unit\n  - Overhead-adjusted total cost\n  - Recommended selling price with target profit margins!`,
       matchedTour: GUIDED_TOURS.find((t) => t.id === 'tour-bag-calc'),
       suggestedActions: [
-        { id: 'act-calc', label: '🧮 Launch Bag Price Calculator', description: 'Compute microns & pricing', iconName: 'Scale', actionType: 'modal', target: 'bag_calculator' },
-        { id: 'act-converter', label: '🔄 Open Unit & Micron Converter', description: 'Convert units & factors', iconName: 'Boxes', actionType: 'navigate', target: 'converter' },
+        { id: 'act-calc', label: '🧮 Launch Cost & Margin Calculator', description: 'Compute costs, margin & GST', iconName: 'Scale', actionType: 'modal', target: 'bag_calculator' },
+        { id: 'act-converter', label: '🔄 Open Unit Converter', description: 'Convert units & factors', iconName: 'Boxes', actionType: 'navigate', target: 'converter' },
       ],
       relatedTopic: 'Packaging Calculations',
     };
@@ -712,7 +712,7 @@ export function queryERPAppKnowledge(userQuery: string): {
       { id: 'act-new-bill', label: '🚀 Create New Bill', description: 'Launch invoice creation', iconName: 'Plus', actionType: 'modal', target: 'new_bill' },
       { id: 'act-dashboard', label: '📊 View Dashboard', description: 'See weekly chart & metrics', iconName: 'LayoutDashboard', actionType: 'navigate', target: 'dashboard' },
       { id: 'act-ledgers', label: '👥 Customer Accounts', description: 'Check party balances', iconName: 'Users', actionType: 'navigate', target: 'client-ledgers' },
-      { id: 'act-calc', label: '🧮 Bag Price Calculator', description: 'Compute microns & pricing', iconName: 'Scale', actionType: 'modal', target: 'bag_calculator' },
+      { id: 'act-calc', label: '🧮 Cost & Margin Calculator', description: 'Compute costs, margin & GST', iconName: 'Scale', actionType: 'modal', target: 'bag_calculator' },
     ],
     relatedTopic: 'General ERP Guidance',
   };

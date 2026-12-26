@@ -14,31 +14,48 @@ export const UpdateStatusBar: React.FC<UpdateStatusBarProps> = ({ onNotify, clas
   const [latestVersion, setLatestVersion] = useState<string>(CURRENT_APP_VERSION);
 
   useEffect(() => {
+    const unsubscribers: Array<() => void> = [];
     // Register typed Electron IPC update listeners if available
     if (window.electronAPI) {
       if (window.electronAPI.onUpdateAvailable) {
-        window.electronAPI.onUpdateAvailable((info: any) => {
+        const unsub = window.electronAPI.onUpdateAvailable((info: any) => {
           setStatus('downloading');
           if (info?.version) setLatestVersion(info.version);
         });
+        if (typeof unsub === 'function') unsubscribers.push(unsub);
       }
 
       if (window.electronAPI.onUpdateProgress) {
-        window.electronAPI.onUpdateProgress((progress) => {
+        const unsub = window.electronAPI.onUpdateProgress((progress) => {
           const pct = Math.max(0, Math.min(100, Math.round(progress.percent ?? 0)));
           setStatus(pct >= 100 ? 'ready' : 'downloading');
           setDownloadProgress(pct);
         });
+        if (typeof unsub === 'function') unsubscribers.push(unsub);
       }
 
       if (window.electronAPI.onUpdateDownloaded) {
-        window.electronAPI.onUpdateDownloaded((info: any) => {
+        const unsub = window.electronAPI.onUpdateDownloaded((info: any) => {
           setStatus('ready');
           setDownloadProgress(100);
           if (info?.version) setLatestVersion(info.version);
         });
+        if (typeof unsub === 'function') unsubscribers.push(unsub);
+      }
+
+      if (window.electronAPI.onUpdateError) {
+        const unsub = window.electronAPI.onUpdateError((err) => {
+          setStatus('error');
+          const msg = typeof err === 'string' ? err : err?.message || 'Update check failed.';
+          if (onNotify) onNotify(`Update error: ${msg}`);
+        });
+        if (typeof unsub === 'function') unsubscribers.push(unsub);
       }
     }
+
+    return () => {
+      unsubscribers.forEach((fn) => fn());
+    };
   }, []);
 
   const handleCheckForUpdates = async () => {
@@ -49,13 +66,21 @@ export const UpdateStatusBar: React.FC<UpdateStatusBarProps> = ({ onNotify, clas
       if (window.electronAPI && window.electronAPI.checkForUpdates) {
         const desktopRes = await window.electronAPI.checkForUpdates();
         if (desktopRes && desktopRes.hasUpdate) {
-          setLatestVersion(desktopRes.version || '2.5.2');
+          setLatestVersion(desktopRes.version || CURRENT_APP_VERSION);
           setCurrentVersion(desktopRes.currentVersion || CURRENT_APP_VERSION);
           setStatus('downloading');
 
           if (window.electronAPI.downloadUpdate) {
-            await window.electronAPI.downloadUpdate();
+            const dlRes = await window.electronAPI.downloadUpdate();
+            if (dlRes && !dlRes.success) {
+              setStatus('error');
+              if (onNotify) onNotify(`Update download failed: ${dlRes.error || 'Please retry.'}`);
+            }
           }
+          return;
+        } else if (desktopRes?.error) {
+          setStatus('error');
+          if (onNotify) onNotify(`Update check failed: ${desktopRes.error}`);
           return;
         } else {
           const ver = desktopRes?.currentVersion || CURRENT_APP_VERSION;

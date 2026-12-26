@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { Bill, Party, OrderStatus, InventoryItem, RecurringBill, Expense } from '../types';
-import { formatCurrency, formatDate, getDaysOverdue, isOverdue } from '../utils/formatters';
+import { formatCurrency, formatDate, getDaysOverdue, isOverdue, isNonGstVaultBill } from '../utils/formatters';
 import {
   Plus,
   Upload,
@@ -77,8 +77,7 @@ export const Dashboard: React.FC<Props> = ({
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const isVaultBill = (b: Bill) =>
-    Boolean(b.isNonGstVault || b.customerTaxType === 'non_gst' || b.manufacturerTaxType === 'non_gst');
+  const isVaultBill = isNonGstVaultBill;
 
   const filteredBills = useMemo(() => {
     return bills.filter((b) => {

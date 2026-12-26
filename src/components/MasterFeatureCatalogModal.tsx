@@ -208,8 +208,8 @@ const FEATURE_CATALOG: FeatureCategory[] = [
       },
       {
         id: 'feat_bag_calc',
-        title: 'Woven Sack Bag Weight & Costing Calculator',
-        description: 'Calculate bag weight per 1000 bags from width, length, GSM, seams, & print mesh.',
+        title: 'Cost & Margin Calculator',
+        description: 'Calculate unit cost, raw material weight, overhead, target margin %, and GST selling price.',
         status: 'configured',
         actionType: 'modal',
         targetKey: 'bag_calculator',

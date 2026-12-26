@@ -3,7 +3,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { Bill, Party, CreditDebitNote, Expense } from '../types';
-import { formatCurrency, formatDate, getDaysOverdue } from '../utils/formatters';
+import { formatCurrency, formatDate, getDaysOverdue, isNonGstVaultBill } from '../utils/formatters';
 import { BANK_HISTORY_STORAGE_KEY } from './BankStatementImporter';
 import { notifyChangesSaved } from './ChangesSavedToast';
 import {
@@ -110,9 +110,7 @@ function computeDateRange(preset: DatePreset): { start: string; end: string } {
   };
 }
 
-function isVaultBill(b: Bill): boolean {
-  return Boolean(b.isNonGstVault || b.customerTaxType === 'non_gst' || b.manufacturerTaxType === 'non_gst');
-}
+const isVaultBill = isNonGstVaultBill;
 
 export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
   isOpen,

@@ -116,7 +116,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
         const desktopRes = await window.electronAPI.checkForUpdates();
         if (desktopRes && desktopRes.hasUpdate) {
           const currentVer = desktopRes.currentVersion || CURRENT_APP_VERSION;
-          const latestVer = desktopRes.version || '2.5.2';
+          const latestVer = desktopRes.version || CURRENT_APP_VERSION;
           setUpdateInfo({
             hasUpdate: true,
             latest: {
@@ -147,7 +147,20 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
             setUpdateStage('notice_downloading');
             beginDownloadTracking(true);
             if (window.electronAPI.downloadUpdate) {
-              window.electronAPI.downloadUpdate().catch(() => {});
+              window.electronAPI.downloadUpdate()
+                .then((dlRes) => {
+                  if (dlRes && !dlRes.success) {
+                    setIsDownloading(false);
+                    setAppReadOnlyMode(false);
+                    setUpdateStage('none');
+                    if (onNotify) onNotify(`Update download failed: ${dlRes.error || 'Please retry later.'}`);
+                  }
+                })
+                .catch(() => {
+                  setIsDownloading(false);
+                  setAppReadOnlyMode(false);
+                  setUpdateStage('none');
+                });
             }
           }
           return;
@@ -178,10 +191,11 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
       checkVersion();
     }, 3600000);
 
-    // Native Electron IPC listeners (fully typed, zero `as any` casts)
+    // Native Electron IPC listeners (fully typed, cleaned up on unmount)
+    const unsubscribers: Array<() => void> = [];
     if (window.electronAPI) {
       if (window.electronAPI.onAppUpdateDownloading) {
-        window.electronAPI.onAppUpdateDownloading((info: any) => {
+        const unsub = window.electronAPI.onAppUpdateDownloading((info: any) => {
           if (info?.version) {
             setUpdateInfo((prev) =>
               prev ? { ...prev, latest: { ...prev.latest, version: info.version } } : null
@@ -190,8 +204,9 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
           setUpdateStage('notice_downloading');
           beginDownloadTracking(true);
         });
+        if (typeof unsub === 'function') unsubscribers.push(unsub);
       } else if (window.electronAPI.onUpdateAvailable) {
-        window.electronAPI.onUpdateAvailable((info: any) => {
+        const unsub = window.electronAPI.onUpdateAvailable((info: any) => {
           if (info?.version) {
             setUpdateInfo((prev) =>
               prev ? { ...prev, latest: { ...prev.latest, version: info.version } } : null
@@ -200,12 +215,14 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
           setUpdateStage('notice_downloading');
           beginDownloadTracking(true);
         });
+        if (typeof unsub === 'function') unsubscribers.push(unsub);
       }
 
       if (window.electronAPI.onUpdateProgress) {
-        window.electronAPI.onUpdateProgress((progress) => {
+        const unsub = window.electronAPI.onUpdateProgress((progress) => {
           applyProgressPayload(progress);
         });
+        if (typeof unsub === 'function') unsubscribers.push(unsub);
       }
 
       const handleReady = (info: any) => {
@@ -222,20 +239,35 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
       };
 
       if (window.electronAPI.onAppUpdateReady) {
-        window.electronAPI.onAppUpdateReady(handleReady);
+        const unsub = window.electronAPI.onAppUpdateReady(handleReady);
+        if (typeof unsub === 'function') unsubscribers.push(unsub);
       } else if (window.electronAPI.onUpdateDownloaded) {
-        window.electronAPI.onUpdateDownloaded(handleReady);
+        const unsub = window.electronAPI.onUpdateDownloaded(handleReady);
+        if (typeof unsub === 'function') unsubscribers.push(unsub);
+      }
+
+      if (window.electronAPI.onUpdateError) {
+        const unsub = window.electronAPI.onUpdateError((err) => {
+          clearFallbackTimer();
+          setIsDownloading(false);
+          setAppReadOnlyMode(false);
+          setUpdateStage('none');
+          const msg = typeof err === 'string' ? err : err?.message || 'Update download failed.';
+          if (onNotify) onNotify(`Update error: ${msg}`);
+        });
+        if (typeof unsub === 'function') unsubscribers.push(unsub);
       }
     }
 
     return () => {
       clearInterval(pollInterval);
       clearFallbackTimer();
+      unsubscribers.forEach((fn) => fn());
     };
   }, []);
 
   const handleRestartNow = async () => {
-    const targetVersion = updateInfo?.latest?.version || '2.5.2';
+    const targetVersion = updateInfo?.latest?.version || CURRENT_APP_VERSION;
     if (onNotify) onNotify(`Restarting to apply Jainam ERP v${targetVersion}...`);
 
     if (window.electronAPI) {
@@ -270,7 +302,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
   };
 
   const currentVer = updateInfo?.current || CURRENT_APP_VERSION;
-  const latestVer = updateInfo?.latest?.version || '2.5.2';
+  const latestVer = updateInfo?.latest?.version || CURRENT_APP_VERSION;
 
   return (
     <>

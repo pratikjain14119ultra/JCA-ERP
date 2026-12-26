@@ -38,6 +38,7 @@ import {
   Check,
 } from 'lucide-react';
 import { getSystemConfig, saveSystemConfig, SystemConfigFlags, getBackupSnapshots, downloadSystemBackupJson, BackupSnapshot } from '../utils/dbEngine';
+import { CURRENT_APP_VERSION } from '../utils/VersionManager';
 import { JainamErpLogo } from './JainamErpLogo';
 import { getAuditLogs, recordAuditLog, AuditLogEntry, exportAuditLogsToCSV } from '../utils/auditLogger';
 import { AIEmployee, DEFAULT_AI_EMPLOYEES } from '../utils/aiEmployeeEngine';
@@ -797,7 +798,7 @@ export const AdminControlHub: React.FC<AdminControlHubProps> = ({
                           <Laptop className="w-5 h-5 text-indigo-600" />
                           <div>
                             <span className="font-extrabold text-xs text-slate-900 block">Electron Desktop ERP (Current Device)</span>
-                            <span className="text-[10px] text-slate-500 font-mono">v2.5.2 • Windows 11 / macOS</span>
+                            <span className="text-[10px] text-slate-500 font-mono">v{CURRENT_APP_VERSION} • Windows 11 / macOS</span>
                           </div>
                         </div>
                         <span className="text-xs font-bold text-emerald-600 bg-emerald-50 px-2.5 py-1 rounded-md border border-emerald-200">
@@ -1153,7 +1154,7 @@ export const AdminControlHub: React.FC<AdminControlHubProps> = ({
 
           {/* Footer */}
           <div className="p-4 bg-[#1A2626] border-t border-[#C87D4B]/30 flex items-center justify-between text-xs text-[#D8DCDD] font-medium shrink-0">
-            <span>Jainam ERP • By JCA Services • Release v2.5.2 • Protected by Admin Lock</span>
+            <span>Jainam ERP • By JCA Services • Release v{CURRENT_APP_VERSION} • Protected by Admin Lock</span>
             <button
               type="button"
               onClick={onClose}

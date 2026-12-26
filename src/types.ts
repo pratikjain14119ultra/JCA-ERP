@@ -588,14 +588,15 @@ export interface ElectronAPI {
     releaseNotes?: string[];
     error?: string;
   }>;
-  downloadUpdate?: () => Promise<{ success: boolean; message?: string }>;
-  quitAndInstall?: () => Promise<{ success: boolean }>;
+  downloadUpdate?: () => Promise<{ success: boolean; message?: string; error?: string }>;
+  quitAndInstall?: () => Promise<{ success: boolean; error?: string }>;
   applyAppUpdate?: () => void;
-  onUpdateAvailable?: (callback: (info: any) => void) => void;
-  onAppUpdateDownloading?: (callback: (info: any) => void) => void;
-  onUpdateProgress?: (callback: (progress: ElectronUpdateProgress) => void) => void;
-  onUpdateDownloaded?: (callback: (info: any) => void) => void;
-  onAppUpdateReady?: (callback: (info: any) => void) => void;
+  onUpdateAvailable?: (callback: (info: any) => void) => (() => void) | void;
+  onAppUpdateDownloading?: (callback: (info: any) => void) => (() => void) | void;
+  onUpdateProgress?: (callback: (progress: ElectronUpdateProgress) => void) => (() => void) | void;
+  onUpdateDownloaded?: (callback: (info: any) => void) => (() => void) | void;
+  onAppUpdateReady?: (callback: (info: any) => void) => (() => void) | void;
+  onUpdateError?: (callback: (err: { message?: string } | string) => void) => (() => void) | void;
 }
 
 export interface QueuedWhatsAppReminder {

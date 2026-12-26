@@ -29,7 +29,7 @@ export const DEFAULT_DESKTOP_BUILD_CONFIG: DesktopBuildConfig = {
   description: 'Enterprise Flexible Packaging Billing, Inventory, GST & AI Workflow Management System',
   targetPlatform: 'win32-x64',
   installerType: 'nsis',
-  autoUpdateUrl: 'https://updates.jainamerp.com/releases/',
+  autoUpdateUrl: 'https://github.com/pratikjain14119ultra/JCA-ERP/releases',
   buildTimestamp: new Date().toISOString(),
   outputFileName: `JainamERP_Setup_v${CURRENT_APP_VERSION}.exe`,
   includedAssets: [

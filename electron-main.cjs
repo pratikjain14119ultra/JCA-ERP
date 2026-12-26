@@ -536,6 +536,37 @@ try {
   console.log('[ElectronMain] electron-updater module not active');
 }
 
+function compareSemver(v1, v2) {
+  const clean = (v) => String(v || '0.0.0').replace(/^v/i, '').split('-')[0];
+  const p1 = clean(v1).split('.').map((n) => parseInt(n, 10) || 0);
+  const p2 = clean(v2).split('.').map((n) => parseInt(n, 10) || 0);
+  const maxLen = Math.max(p1.length, p2.length);
+  for (let i = 0; i < maxLen; i++) {
+    const a = p1[i] || 0;
+    const b = p2[i] || 0;
+    if (a > b) return 1;
+    if (a < b) return -1;
+  }
+  return 0;
+}
+
+function normalizeReleaseNotes(rawNotes) {
+  if (Array.isArray(rawNotes)) {
+    return rawNotes
+      .map((item) => (typeof item === 'string' ? item : item?.note || ''))
+      .map((s) => s.replace(/<[^>]+>/g, '').trim())
+      .filter(Boolean);
+  }
+  if (typeof rawNotes === 'string' && rawNotes.trim()) {
+    return rawNotes
+      .replace(/<[^>]+>/g, '')
+      .split(/\r?\n/)
+      .map((line) => line.replace(/^[-*•]\s*/, '').trim())
+      .filter(Boolean);
+  }
+  return ['System performance, stability, and zero data-loss updates.'];
+}
+
 if (autoUpdater) {
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
@@ -560,6 +591,15 @@ if (autoUpdater) {
     }
   });
 
+  autoUpdater.on('error', (err) => {
+    console.error('[ElectronMain] autoUpdater error:', err?.message || err);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('update-error', {
+        message: err?.message || 'Unable to check or download software update.',
+      });
+    }
+  });
+
   // Background check 5-10 seconds after startup (7s) and 1-hour interval polling
   setTimeout(() => {
     autoUpdater.checkForUpdates().catch(() => {});
@@ -581,24 +621,32 @@ ipcMain.on('apply-app-update', () => {
 });
 
 ipcMain.handle('check-for-updates', async () => {
+  const currentVersion = app.getVersion();
   if (autoUpdater) {
     try {
       const res = await autoUpdater.checkForUpdates();
+      const remoteVersion = res?.updateInfo?.version || currentVersion;
+      const hasUpdate = Boolean(remoteVersion && compareSemver(remoteVersion, currentVersion) > 0);
       return {
-        hasUpdate: !!res?.updateInfo,
-        version: res?.updateInfo?.version || '2.5.1',
-        currentVersion: '2.5.0',
-        releaseNotes: ['System performance, stability, and zero data-loss updates.'],
+        hasUpdate,
+        version: remoteVersion,
+        currentVersion,
+        releaseNotes: normalizeReleaseNotes(res?.updateInfo?.releaseNotes),
       };
     } catch (e) {
-      return { hasUpdate: false, error: e.message };
+      return {
+        hasUpdate: false,
+        version: currentVersion,
+        currentVersion,
+        error: e?.message || 'Failed to check for updates.',
+      };
     }
   }
   return {
     hasUpdate: false,
-    version: '2.5.0',
-    currentVersion: '2.5.0',
-    releaseNotes: 'Jainam ERP (by JCA Services) is fully up to date with zero data loss protection.',
+    version: currentVersion,
+    currentVersion,
+    releaseNotes: ['Jainam ERP (by JCA Services) is fully up to date with zero data loss protection.'],
   };
 });
 
@@ -608,15 +656,21 @@ ipcMain.handle('download-update', async () => {
       await autoUpdater.downloadUpdate();
       return { success: true, message: 'Update downloaded silently in background.' };
     } catch (e) {
-      return { success: false, error: e.message };
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('update-error', {
+          message: e?.message || 'Failed to download update package.',
+        });
+      }
+      return { success: false, error: e?.message || 'Failed to download update.' };
     }
   }
-  return { success: true, message: 'Update downloaded silently in background.' };
+  return { success: false, error: 'Desktop auto-updater is not active in this runtime.' };
 });
 
 ipcMain.handle('quit-and-install', async () => {
   if (autoUpdater) {
     autoUpdater.quitAndInstall(false, true);
+    return { success: true };
   }
-  return { success: true };
+  return { success: false, error: 'Desktop auto-updater is not active in this runtime.' };
 });

@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import { Bill, Party, InventoryItem, Expense } from '../types';
 import { JainamErpLogo } from './JainamErpLogo';
 import { exportBillsToExcel, exportFullAppStateToCSV } from '../utils/excelParser';
+import { CURRENT_APP_VERSION } from '../utils/VersionManager';
 import {
   getAutoBackupConfig,
   saveAutoBackupConfig,
@@ -370,7 +371,7 @@ export const BackupSettingsModal: React.FC<Props> = ({
     const jsonStr = JSON.stringify(
       {
         appName: 'Jainam ERP (by JCA Services)',
-        version: '2.5.2',
+        version: CURRENT_APP_VERSION,
         snapshotId: snap.id,
         exportDate: snap.timestamp,
         triggerReason: snap.triggerReason,

@@ -811,12 +811,16 @@ export default function App() {
 
   // Hydrate from local disk (/api/db or Electron IPC) once if browser cache is completely empty
   const hasHydratedDiskRef = React.useRef(false);
+  const isDiskHydratedRef = React.useRef(false);
   useEffect(() => {
     if (hasHydratedDiskRef.current) return;
     hasHydratedDiskRef.current = true;
     const hasLocalBills = Boolean(localStorage.getItem('jainam_bills_data'));
     const hasLocalParties = Boolean(localStorage.getItem('jainam_parties_data'));
-    if (hasLocalBills || hasLocalParties) return;
+    if (hasLocalBills || hasLocalParties) {
+      isDiskHydratedRef.current = true;
+      return;
+    }
 
     loadErpStateFromDisk()
       .then((disk) => {
@@ -854,7 +858,10 @@ export default function App() {
           setGoLiveDate(disk.goLiveDate);
         }
       })
-      .catch((err) => console.warn('[PersistenceEngine] Startup disk hydration notice:', err));
+      .catch((err) => console.warn('[PersistenceEngine] Startup disk hydration notice:', err))
+      .finally(() => {
+        isDiskHydratedRef.current = true;
+      });
   }, []);
 
   // Debounced background sync to local disk (/api/db + SQLite relational sync + Electron IPC)
@@ -862,6 +869,9 @@ export default function App() {
   useEffect(() => {
     if (diskSyncInitialSkipRef.current) {
       diskSyncInitialSkipRef.current = false;
+      return;
+    }
+    if (!isDiskHydratedRef.current) {
       return;
     }
     const timer = setTimeout(() => {

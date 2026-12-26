@@ -919,14 +919,23 @@ export const BillForm: React.FC<Props> = ({
     .filter((p) => (isNonGstUnlocked ? true : p.taxPreference !== 'non_gst'));
 
   const autoNumbers = calculateNextBillNumbers(existingBills);
+  const initialIsPurchaseOnly = Boolean(
+    initialRefBill &&
+      (initialRefBill.customerId === 'self_warehouse' ||
+        ((initialRefBill.totalSaleAmount || 0) <= 0 && (initialRefBill.totalCostAmount || 0) > 0))
+  );
 
   const [masterRefNo, setMasterRefNo] = useState(
-    initialRefBill?.masterRefNo || initialBillNumber || autoNumbers.masterRefNo
+    initialIsPurchaseOnly
+      ? initialRefBill?.billNumber || initialRefBill?.masterRefNo || ''
+      : initialRefBill?.masterRefNo || initialBillNumber || autoNumbers.masterRefNo
   );
   const [billNumber, setBillNumber] = useState(
-    initialRefBill?.billNumber ||
-      initialBillNumber ||
-      (initialRefBill?.customerTaxType === 'non_gst' ? autoNumbers.nonGstBillNo : autoNumbers.gstBillNo)
+    initialIsPurchaseOnly
+      ? initialRefBill?.billNumber || ''
+      : initialRefBill?.billNumber ||
+        initialBillNumber ||
+        (initialRefBill?.customerTaxType === 'non_gst' ? autoNumbers.nonGstBillNo : autoNumbers.gstBillNo)
   );
   const [date, setDate] = useState(initialRefBill?.date || new Date().toISOString().split('T')[0]);
   const [isHistorical, setIsHistorical] = useState<boolean>(() => {
@@ -1762,8 +1771,8 @@ export const BillForm: React.FC<Props> = ({
     const isPurchaseOnly = totalSaleAmount <= 0 && totalCostAmount > 0;
     const savedBillObj: Bill = {
       id: initialBillToEdit?.id || `bill-${Date.now()}`,
-      masterRefNo: isPurchaseOnly ? (billNumber.trim() || masterRefNo) : masterRefNo,
-      billNumber,
+      masterRefNo: isPurchaseOnly ? billNumber.trim() : masterRefNo,
+      billNumber: isPurchaseOnly ? billNumber.trim() : billNumber,
       date,
       dueDate,
       transportName,
@@ -2085,42 +2094,54 @@ export const BillForm: React.FC<Props> = ({
             <div className="grid grid-cols-1 md:grid-cols-5 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-200/80 text-xs">
             <div className="md:col-span-1">
               <label className="block font-bold text-indigo-700 mb-1">
-                Master Serial Ref # (Unified)
+                {totalSaleAmount <= 0 && totalCostAmount > 0
+                  ? 'Vendor Invoice Ref # (Series 3)'
+                  : 'Master Serial Ref # (Sales Master)'}
               </label>
               <input
                 type="text"
-                value={masterRefNo}
-                onChange={(e) => setMasterRefNo(e.target.value)}
+                value={totalSaleAmount <= 0 && totalCostAmount > 0 ? billNumber : masterRefNo}
+                onChange={(e) => {
+                  if (totalSaleAmount <= 0 && totalCostAmount > 0) {
+                    setBillNumber(e.target.value);
+                  } else {
+                    setMasterRefNo(e.target.value);
+                  }
+                }}
                 className="w-full px-3 py-2 bg-indigo-50/50 border border-indigo-200 rounded-lg font-extrabold text-indigo-900"
-                placeholder="e.g. JP-2627-001"
+                placeholder={totalSaleAmount <= 0 && totalCostAmount > 0 ? 'e.g. RI/2026-27/369' : 'e.g. JP-2627-001'}
               />
             </div>
 
             <div className="md:col-span-2 bg-white p-2.5 rounded-lg border border-slate-200/90 space-y-2">
               <div className="flex items-center justify-between gap-1">
                 <label className="block font-bold text-slate-800 text-xs">
-                  Tax Invoice / Bill #
+                  {totalSaleAmount <= 0 && totalCostAmount > 0
+                    ? 'Vendor Invoice #'
+                    : 'Tax Invoice / Bill #'}
                 </label>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] font-extrabold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200">
-                    Next {custTaxType === 'non_gst' ? 'Non-GST' : 'GST'}:{' '}
-                    <strong className="text-indigo-950 font-black">
-                      {custTaxType === 'non_gst' ? autoNumbers.nonGstBillNo : autoNumbers.gstBillNo}
-                    </strong>
-                  </span>
-                  {billNumber !== (custTaxType === 'non_gst' ? autoNumbers.nonGstBillNo : autoNumbers.gstBillNo) && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setBillNumber(custTaxType === 'non_gst' ? autoNumbers.nonGstBillNo : autoNumbers.gstBillNo)
-                      }
-                      className="text-[10px] font-bold text-slate-600 hover:text-indigo-600 bg-slate-100 hover:bg-indigo-50 px-1.5 py-0.5 rounded border border-slate-200 transition-colors cursor-pointer"
-                      title="Reset to next sequential bill number"
-                    >
-                      ↺ Use Next
-                    </button>
-                  )}
-                </div>
+                {!(totalSaleAmount <= 0 && totalCostAmount > 0) && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] font-extrabold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200">
+                      Next {custTaxType === 'non_gst' ? 'Non-GST' : 'GST'}:{' '}
+                      <strong className="text-indigo-950 font-black">
+                        {custTaxType === 'non_gst' ? autoNumbers.nonGstBillNo : autoNumbers.gstBillNo}
+                      </strong>
+                    </span>
+                    {billNumber !== (custTaxType === 'non_gst' ? autoNumbers.nonGstBillNo : autoNumbers.gstBillNo) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBillNumber(custTaxType === 'non_gst' ? autoNumbers.nonGstBillNo : autoNumbers.gstBillNo)
+                        }
+                        className="text-[10px] font-bold text-slate-600 hover:text-indigo-600 bg-slate-100 hover:bg-indigo-50 px-1.5 py-0.5 rounded border border-slate-200 transition-colors cursor-pointer"
+                        title="Reset to next sequential bill number"
+                      >
+                        ↺ Use Next
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
 
               <input
@@ -2128,42 +2149,44 @@ export const BillForm: React.FC<Props> = ({
                 value={billNumber}
                 onChange={(e) => setBillNumber(e.target.value)}
                 className="w-full px-3 py-1.5 bg-slate-50 focus:bg-white border border-slate-300 focus:border-indigo-500 rounded-lg font-black text-slate-900 text-sm tracking-wide"
-                placeholder="e.g. JP-2627-001"
+                placeholder={totalSaleAmount <= 0 && totalCostAmount > 0 ? 'e.g. RI/2026-27/369' : 'e.g. JP-2627-001'}
               />
 
-              {/* Dynamic Prefix Selector & Live Previews */}
-              <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                <span className="text-[10px] font-bold text-slate-500 shrink-0">Prefix Previews:</span>
-                {PREFIX_PRESETS.map((item) => {
-                  const nextNo = getNextAvailableNumberForPrefix(item.prefix);
-                  const isActive = billNumber.startsWith(item.prefix);
-                  return (
-                    <button
-                      key={item.prefix}
-                      type="button"
-                      onClick={() => {
-                        setCustTaxType(item.taxType);
-                        setBillNumber(nextNo);
-                      }}
-                      className={`text-[10px] font-bold px-2 py-0.5 rounded-md border transition-all cursor-pointer flex items-center gap-1 ${
-                        isActive
-                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
-                          : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200 hover:border-slate-300'
-                      }`}
-                      title={`Select ${item.description} prefix (${item.prefix}). Next sequence #: ${nextNo}`}
-                    >
-                      <span>{item.label}</span>
-                      <span
-                        className={`text-[9px] px-1 rounded font-black ${
-                          isActive ? 'bg-indigo-800 text-indigo-100' : 'bg-slate-200 text-slate-800'
+              {/* Dynamic Prefix Selector & Live Previews (Sales Bills only) */}
+              {!(totalSaleAmount <= 0 && totalCostAmount > 0) && (
+                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                  <span className="text-[10px] font-bold text-slate-500 shrink-0">Prefix Previews:</span>
+                  {PREFIX_PRESETS.map((item) => {
+                    const nextNo = getNextAvailableNumberForPrefix(item.prefix);
+                    const isActive = billNumber.startsWith(item.prefix);
+                    return (
+                      <button
+                        key={item.prefix}
+                        type="button"
+                        onClick={() => {
+                          setCustTaxType(item.taxType);
+                          setBillNumber(nextNo);
+                        }}
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-md border transition-all cursor-pointer flex items-center gap-1 ${
+                          isActive
+                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                            : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200 hover:border-slate-300'
                         }`}
+                        title={`Select ${item.description} prefix (${item.prefix}). Next sequence #: ${nextNo}`}
                       >
-                        {nextNo}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+                        <span>{item.label}</span>
+                        <span
+                          className={`text-[9px] px-1 rounded font-black ${
+                            isActive ? 'bg-indigo-800 text-indigo-100' : 'bg-slate-200 text-slate-800'
+                          }`}
+                        >
+                          {nextNo}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <div className="md:col-span-1">

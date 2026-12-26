@@ -994,7 +994,7 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
     // Purchase Bills ALWAYS keep the vendor's exact invoice number as BOTH billNumber AND masterRefNo.
     // JP-2627-XXX is reserved strictly for Sales Bills.
     const finalBillNumber = isPurchase
-      ? billNumber.trim() || `PUR-${Date.now().toString().slice(-4)}`
+      ? billNumber.trim()
       : billNumber.trim() || (isVault ? nums.nonGstBillNo : nums.gstBillNo);
     const finalMasterRefNo = isPurchase ? finalBillNumber : nums.masterRefNo;
 

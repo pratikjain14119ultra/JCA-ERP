@@ -783,15 +783,15 @@ export function convertExtractedToErpBill(
   const yearSuffix = '26-27';
   const billCount = existingBills.length + 1;
   const autoMaster = `JP-${yearSuffix.replace('-', '')}-${String(billCount).padStart(3, '0')}`;
-  // Preserve vendor's original invoice # on Purchase Bills
-  const masterRefNo = isPurchase
-    ? data.billNumber || data.masterRefNo || autoMaster
-    : data.masterRefNo || autoMaster;
+  // Preserve vendor's original invoice # on Purchase Bills (leave blank if missing — NEVER assign JP- sequence)
+  const vendorInvoiceRef = (data.billNumber || '').trim();
+  const masterRefNo = isPurchase ? vendorInvoiceRef : (data.masterRefNo || autoMaster);
+  const billNumber = isPurchase ? vendorInvoiceRef : (data.billNumber || masterRefNo);
 
   return {
     id: `bill-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
     masterRefNo,
-    billNumber: data.billNumber || masterRefNo,
+    billNumber,
     date: data.date || new Date().toISOString().split('T')[0],
     dueDate: data.dueDate || computeDueDateFromTerms(data.date, data.paymentTermsDays || 15),
     transportName: data.transportName,

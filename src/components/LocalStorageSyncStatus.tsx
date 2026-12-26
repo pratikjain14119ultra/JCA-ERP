@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { StorageDiagnosticsModal } from './StorageDiagnosticsModal';
 import { notifyStorageSynced } from '../utils/storageSync';
+import { CURRENT_APP_VERSION } from '../utils/VersionManager';
 
 export { notifyStorageSynced };
 
@@ -421,7 +422,7 @@ export const LocalStorageSyncStatus: React.FC = () => {
             {/* Modal Footer */}
             <div className="bg-[#FAF7F2] p-4 border-t border-[#DFD8CC] flex items-center justify-between shrink-0">
               <span className="text-xs font-semibold text-stone-500">
-                Jainam ERP Data Vault v2.5.2
+                Jainam ERP Data Vault v{CURRENT_APP_VERSION}
               </span>
               <button
                 type="button"

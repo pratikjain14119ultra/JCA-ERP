@@ -206,7 +206,8 @@ export const BulkQueueReviewModal: React.FC<Props> = ({
   // Sync form state from extracted bill
   const syncFormFromExtractedData = (data: ExtractedBillData) => {
     setDocType(data.documentType || 'sales_bill');
-    setBillNumber(data.billNumber || `JP-2627-${Math.floor(100 + Math.random() * 900)}`);
+    // Leave Purchase Bill Vendor Invoice # strictly blank when not extracted (never synthesize JP-2627-XXX)
+    setBillNumber(data.billNumber || '');
     setBillDate(data.date || new Date().toISOString().split('T')[0]);
     setDueDate(data.dueDate || new Date(Date.now() + 15 * 86400000).toISOString().split('T')[0]);
     setTaxType(data.taxType || 'gst');
@@ -549,7 +550,11 @@ export const BulkQueueReviewModal: React.FC<Props> = ({
         : activeItem.extractedData?.manufacturerCity || '';
 
     const isPurchaseDoc = docType === 'purchase_bill';
-    const resolvedBillNo = billNumber || (isPurchaseDoc ? `PUR-${Date.now().toString().slice(-4)}` : defaultGeneratedBillNo);
+    if (isPurchaseDoc && !billNumber.trim()) {
+      notifyChangesSaved('Please enter the vendor invoice number before approving this purchase bill.');
+      return;
+    }
+    const resolvedBillNo = isPurchaseDoc ? billNumber.trim() : (billNumber.trim() || defaultGeneratedBillNo);
 
     // Construct full ERP Bill
     const newBill: Bill = {
