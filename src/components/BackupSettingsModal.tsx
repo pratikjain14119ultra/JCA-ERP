@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { Bill, Party, InventoryItem, Expense } from '../types';
+import { ActiveSeriesTracker } from './bills/ActiveSeriesTracker';
 import { JainamErpLogo } from './JainamErpLogo';
 import { exportBillsToExcel, exportFullAppStateToCSV } from '../utils/excelParser';
 import { CURRENT_APP_VERSION } from '../utils/VersionManager';
@@ -1042,6 +1043,12 @@ export const BackupSettingsModal: React.FC<Props> = ({
             <p className="text-slate-600 text-xs">
               Set your bill sequence and Go-Live Date. Bills dated before the Go-Live Date are automatically flagged as Historical Backfill so they never double-count party balances or live stock.
             </p>
+
+            <ActiveSeriesTracker
+              bills={bills}
+              editable
+              title="Active 3-Series Numbering Tracker (Click pencil to override)"
+            />
 
             <form onSubmit={handleSaveSequence} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
               <div>

@@ -3511,7 +3511,7 @@ _${localStorage.getItem('jainam_company_header_title') || 'Jainam ERP'}_`;
                     <span>Subtotal:</span>
                     <span>{formatCurrency(bill.subtotalSale)}</span>
                   </div>
-                  {bill.gstAmountSale > 0 && (
+                  {bill.billSeries !== 'series_2' && bill.customerTaxType !== 'non_gst' && bill.gstAmountSale > 0 && (
                     <div className="flex justify-between text-slate-600">
                       <span>GST (18%):</span>
                       <span>{formatCurrency(bill.gstAmountSale)}</span>

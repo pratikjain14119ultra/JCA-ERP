@@ -1,6 +1,7 @@
 import React from 'react';
-import { AlertTriangle, ArrowRight, Building2, Camera, CheckSquare, Clock, Copy, Crown, Download, Eye, ListPlus, Mail, MessageSquare, Pencil, Printer, QrCode, RotateCcw, Sparkles, Tag, Trash2, TrendingUp, Zap } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Building2, Camera, CheckSquare, Clock, Copy, Crown, Download, Eye, ListPlus, Mail, MessageSquare, Pencil, Printer, QrCode, RotateCcw, Sparkles, Tag, Trash2, TrendingUp, Truck, Zap } from 'lucide-react';
 import { formatCurrency, formatDate, getDaysOverdue, isOverdue } from '../../utils/formatters';
+import { isSeries2EstimateBill } from '../../utils/seriesNumbering';
 import { generateBillInvoicePdf } from '../../utils/pdfGenerator';
 
 export interface BillsTableProps {
@@ -17,6 +18,7 @@ export interface BillsTableProps {
   onEditBill: any;
   onOpenBulkWhatsApp: any;
   onOpenRecentActions: any;
+  onOpenTransportCopy?: (bill: any) => void;
   onSelectBill: any;
   overdueBillsInView: any;
   overdueBillsList: any;
@@ -32,7 +34,7 @@ export interface BillsTableProps {
   totalOverdueAmount: any;
 }
 
-export const BillsTable: React.FC<BillsTableProps> = ({ agingBasis, approachingDueBillsList, filteredBills, handleQuickPay, handleSelectAllOverdue, highValueThreshold, isAllSelected, isSomeSelected, onDeleteBill, onDuplicateBill, onEditBill, onOpenBulkWhatsApp, onOpenRecentActions, onSelectBill, overdueBillsInView, overdueBillsList, selectedBillIds, setPaymentStatusFilter, setSelectedBillForEmail, setSelectedBillForPrint, setSelectedBillForReminder, setSelectedBillIds, toggleSelectAll, toggleSelectBill, totalApproachingDueAmount, totalOverdueAmount }) => {
+export const BillsTable: React.FC<BillsTableProps> = ({ agingBasis, approachingDueBillsList, filteredBills, handleQuickPay, handleSelectAllOverdue, highValueThreshold, isAllSelected, isSomeSelected, onDeleteBill, onDuplicateBill, onEditBill, onOpenBulkWhatsApp, onOpenRecentActions, onOpenTransportCopy, onSelectBill, overdueBillsInView, overdueBillsList, selectedBillIds, setPaymentStatusFilter, setSelectedBillForEmail, setSelectedBillForPrint, setSelectedBillForReminder, setSelectedBillIds, toggleSelectAll, toggleSelectBill, totalApproachingDueAmount, totalOverdueAmount }) => {
   return (
     <>
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
@@ -571,6 +573,17 @@ export const BillsTable: React.FC<BillsTableProps> = ({ agingBasis, approachingD
                           >
                             <Printer className="w-4 h-4" />
                           </button>
+                          {onOpenTransportCopy && isSeries2EstimateBill(bill) && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenTransportCopy(bill)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg transition-colors cursor-pointer shrink-0"
+                              title="Open standalone non-ledger Transport Copy / Delivery Challan Preview"
+                            >
+                              <Truck className="w-3.5 h-3.5 text-amber-700" />
+                              <span>Transport Copy</span>
+                            </button>
+                          )}
                           <button
                             onClick={() => setSelectedBillForEmail(bill)}
                             className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"

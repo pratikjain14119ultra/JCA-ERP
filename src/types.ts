@@ -164,6 +164,8 @@ export interface Bill {
   printLogs?: PrintLogEntry[];
   attachments?: DocumentAttachment[];
   isNonGstVault?: boolean; // Flag if created in hidden Non-GST mode
+  billSeries?: 'series_1' | 'series_2' | 'series_3'; // Series 1: GST Tax Invoice, Series 2: Non-GST Estimate, Series 3: Default Sales
+  roundOff?: number; // Optional +/- round-off applied to grand total
   /** If true, record predates Go-Live Date (backfill only: excluded from live Receivables/Payables and stock deltas) */
   isHistorical?: boolean;
   fulfilledFromOldStock?: boolean; // True if bill/items were fulfilled from old opening stock
@@ -556,6 +558,9 @@ export interface ElectronUpdateProgress {
   bytesPerSecond?: number;
   transferred?: number;
   total?: number;
+  transferredMB?: number;
+  totalMB?: number;
+  speedMBs?: number;
 }
 
 export interface ElectronAPI {

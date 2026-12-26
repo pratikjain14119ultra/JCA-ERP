@@ -16,6 +16,7 @@ import {
   revokeQueueObjectUrls,
 } from '../utils/DocumentBatchManager';
 import { calculateNextBillNumbers, formatCurrency } from '../utils/formatters';
+import { type BillSeriesId, recordManualSeriesNumber } from '../utils/seriesNumbering';
 import { getStoredGoLiveDate, isDateBeforeGoLive, formatIsoToDDMMYYYY } from '../utils/goLiveUtils';
 import { getSavedCities, rememberCity } from '../utils/citySuggestions';
 import {
@@ -223,6 +224,7 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
   // Active Document Editable Form State (initialized clean/blank — zero fake defaults)
   const [docType, setDocType] = useState<'sales_bill' | 'purchase_bill'>(initialDocTypeHint);
   const [ledgerTier, setLedgerTier] = useState<'gst' | 'non_gst'>('gst');
+  const [salesSeries, setSalesSeries] = useState<BillSeriesId>('series_3');
   const [detectedReason, setDetectedReason] = useState<string>('');
   const [billNumber, setBillNumber] = useState<string>('');
   const [billDate, setBillDate] = useState<string>('');
@@ -1136,11 +1138,13 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
         isHistorical || !isPurchase || costTotal <= 0 ? 'fully_paid' : 'unpaid',
       manufacturerPayments: [],
       isNonGstVault: isVault,
+      billSeries: isPurchase ? (isVault ? 'series_2' : 'series_1') : salesSeries,
+      roundOff: roundOff !== 0 ? roundOff : undefined,
       isHistorical,
       notes: [
         isHistorical ? '[Historical Backfill]' : '',
         `Imported via Smart Invoice Importer (${activeItem?.fileName || 'Document'})`,
-        isVault ? 'Series 2 Stealth Vault' : `Series 1 Regular GST (${taxSummaryNote})`,
+        isVault ? 'Series 2 Stealth Vault' : !isPurchase && salesSeries === 'series_3' ? `Series 3 Default Sales (${taxSummaryNote})` : `Series 1 Regular GST (${taxSummaryNote})`,
         roundOff !== 0 ? `Round Off: ${roundOff > 0 ? '+' : ''}${roundOff.toFixed(2)}` : '',
         paymentTermsDays ? `Terms: ${paymentTermsDays} days` : '',
       ]
@@ -1177,6 +1181,9 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
     }
 
     const newBill = buildBillFromActiveForm(allBills);
+    if (docType === 'sales_bill' && newBill.billSeries) {
+      recordManualSeriesNumber(newBill.billSeries, newBill.billNumber);
+    }
     onSaveBill(newBill);
     setSessionSavedBills((prev) => [...prev, newBill]);
 
@@ -1898,15 +1905,16 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                         {displaySeriesReason}
                       </span>
                     </div>
-                    <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg">
+                    <div className={`grid gap-1 p-1 bg-slate-100 rounded-lg ${docType === 'sales_bill' ? 'grid-cols-3' : 'grid-cols-2'}`}>
                       <button
                         type="button"
                         onClick={() => {
                           setLedgerTier('gst');
+                          setSalesSeries('series_1');
                           applyTaxCalculation(taxableValue, 'gst', gstMode);
                         }}
                         className={`py-1.5 text-xs font-medium rounded-md transition-colors flex items-center justify-center gap-1 cursor-pointer ${
-                          ledgerTier === 'gst'
+                          (docType === 'purchase_bill' ? ledgerTier === 'gst' : salesSeries === 'series_1')
                             ? 'bg-white text-emerald-800 shadow-2xs'
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
@@ -1918,10 +1926,11 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                         type="button"
                         onClick={() => {
                           setLedgerTier('non_gst');
+                          setSalesSeries('series_2');
                           applyTaxCalculation(taxableValue, 'non_gst', gstMode);
                         }}
                         className={`py-1.5 text-xs font-medium rounded-md transition-colors flex items-center justify-center gap-1 cursor-pointer ${
-                          ledgerTier === 'non_gst'
+                          (docType === 'purchase_bill' ? ledgerTier === 'non_gst' : salesSeries === 'series_2')
                             ? 'bg-[#243333] text-white shadow-2xs'
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
@@ -1929,6 +1938,22 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                         <Lock className="w-3.5 h-3.5" />
                         <span>Series 2 · Vault</span>
                       </button>
+                      {docType === 'sales_bill' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSalesSeries('series_3');
+                          }}
+                          className={`py-1.5 text-xs font-medium rounded-md transition-colors flex items-center justify-center gap-1 cursor-pointer ${
+                            salesSeries === 'series_3'
+                              ? 'bg-indigo-600 text-white shadow-2xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <Layers className="w-3.5 h-3.5" />
+                          <span>Series 3 · Default</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

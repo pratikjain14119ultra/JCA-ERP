@@ -1,7 +1,7 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { Bill, Party, Expense, CustomerPayment } from '../types';
-import { formatCurrency, formatDate } from './formatters';
+import { formatCurrency, formatDate, amountToWordsIndian } from './formatters';
 
 interface LedgerRow {
   date: string;
@@ -616,6 +616,109 @@ export function createBillInvoicePdfDoc(bill: Bill, party?: Party): jsPDF {
   });
 
   const pageWidth = doc.internal.pageSize.getWidth();
+  const isSeries2Estimate =
+    bill.billSeries === 'series_2' ||
+    (bill.billSeries !== 'series_1' &&
+      (bill.customerTaxType === 'non_gst' || (bill as any).billType === 'non_gst' || bill.isNonGstVault === true));
+
+  // CLEAN PLAIN ESTIMATE PDF LAYOUT FOR SERIES 2 / WITHOUT GST
+  if (isSeries2Estimate) {
+    const rawDate = bill.date || '';
+    const isoMatch = rawDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    const estDate = isoMatch ? `${isoMatch[3]}-${isoMatch[2]}-${isoMatch[1]}` : formatDate(rawDate);
+    const refNo = bill.billNumber || bill.masterRefNo || '';
+
+    doc.setTextColor(15, 23, 42);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(22);
+    doc.text('ESTIMATE', 14, 20);
+
+    doc.setFontSize(10);
+    doc.setFont('helvetica', 'bold');
+    doc.text(`Ref/No: ${refNo}`, pageWidth - 14, 15, { align: 'right' });
+    doc.setFont('helvetica', 'normal');
+    doc.text(`Date: ${estDate}`, pageWidth - 14, 21, { align: 'right' });
+
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.6);
+    doc.line(14, 25, pageWidth - 14, 25);
+
+    // Customer details
+    let ey = 33;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.text(bill.customerName || '', 14, ey);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(51, 65, 85);
+    if (bill.customerCity) {
+      ey += 5;
+      doc.text(bill.customerCity, 14, ey);
+    }
+    if (bill.customerAddress) {
+      ey += 5;
+      doc.text(bill.customerAddress.slice(0, 90), 14, ey);
+    }
+    if (bill.customerWhatsapp) {
+      ey += 5;
+      doc.text(`Phone: ${bill.customerWhatsapp}`, 14, ey);
+    }
+
+    const estRows = (bill.items || []).map((item, idx) => [
+      String(idx + 1),
+      item.description || '',
+      `${item.sellQty} ${item.sellUnit || 'pcs'}`,
+      formatCurrency(item.sellRate),
+      formatCurrency(item.sellAmount),
+    ]);
+
+    if (bill.stereoDyeSale && bill.stereoDyeSale > 0) {
+      estRows.push(['*', 'Printing Cylinder / Stereo Dye Charge', '1 Job', formatCurrency(bill.stereoDyeSale), formatCurrency(bill.stereoDyeSale)]);
+    }
+
+    autoTable(doc, {
+      startY: ey + 8,
+      head: [['Sr.', 'Description', 'Qty', 'Rate', 'Amount']],
+      body: estRows,
+      theme: 'grid',
+      headStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold', lineColor: [15, 23, 42], lineWidth: 0.3 },
+      bodyStyles: { textColor: [15, 23, 42], fontSize: 9.5, lineColor: [148, 163, 184], lineWidth: 0.2 },
+      columnStyles: {
+        0: { cellWidth: 14, halign: 'center' },
+        1: { cellWidth: 88 },
+        2: { cellWidth: 26, halign: 'center' },
+        3: { cellWidth: 26, halign: 'right' },
+        4: { cellWidth: 28, halign: 'right', fontStyle: 'bold' },
+      },
+      margin: { left: 14, right: 14 },
+    });
+
+    const estFinalY = ((doc as any).lastAutoTable?.finalY || 120) + 8;
+    const estGrandTotal = Number(bill.totalSaleAmount || bill.subtotalSale || 0);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.setTextColor(15, 23, 42);
+    doc.text('Grand Total:', pageWidth - 68, estFinalY);
+    doc.text(formatCurrency(estGrandTotal), pageWidth - 14, estFinalY, { align: 'right' });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(51, 65, 85);
+    doc.text(`Amount in Words: ${amountToWordsIndian(Math.round(estGrandTotal))}`, 14, estFinalY + 10);
+
+    const sigY = estFinalY + 34;
+    doc.setDrawColor(100, 116, 139);
+    doc.setLineWidth(0.3);
+    doc.line(14, sigY, 64, sigY);
+    doc.line(pageWidth - 64, sigY, pageWidth - 14, sigY);
+    doc.setFontSize(9.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text('Received Goods', 39, sigY + 5, { align: 'center' });
+    doc.text('Signature', pageWidth - 39, sigY + 5, { align: 'center' });
+    return doc;
+  }
 
   // Header Banner (Deep Forest Slate #243333)
   doc.setFillColor(36, 51, 51);
@@ -2783,9 +2886,147 @@ export function generatePaymentReceiptPdf(
   doc.save(`Payment_Receipt_${cleanBillNo}_${cleanRef}.pdf`);
 }
 
+/**
+ * Standalone, 100% non-ledger Transport Copy / Delivery Challan PDF generator
+ * for Series 2 bills. Contains ZERO GSTIN, ZERO GST tax lines, ZERO pricing/amounts,
+ * and ZERO company invoice header branding.
+ */
+export function generateTransportCopyPdf(payload: {
+  refNo: string;
+  consigneeName: string;
+  deliveryAddress: string;
+  city: string;
+  phone: string;
+  parcelsCount: string;
+  transporterName: string;
+  vehicleNumber: string;
+  lrNumber: string;
+  dispatchDateIso: string;
+  items: { description: string; qty: number; unit: string; weightKg: number }[];
+  totalWeightKg: number;
+}): void {
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  });
 
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const isoMatch = (payload.dispatchDateIso || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const dispatchDateLabel = isoMatch
+    ? `${isoMatch[3]}-${isoMatch[2]}-${isoMatch[1]}`
+    : formatDate(payload.dispatchDateIso);
 
+  // Header
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(17);
+  doc.text('DELIVERY CHALLAN / DISPATCH COPY', 14, 18);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(71, 85, 105);
+  doc.text('Transport Copy · For Material Movement Only', 14, 24);
 
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.text(`Ref No: ${payload.refNo}`, pageWidth - 14, 16, { align: 'right' });
+  doc.setFont('helvetica', 'normal');
+  doc.text(`Dispatch Date: ${dispatchDateLabel}`, pageWidth - 14, 22, { align: 'right' });
 
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.6);
+  doc.line(14, 28, pageWidth - 14, 28);
 
+  // Consignee & Transport Boxes
+  const boxY = 34;
+  const halfW = (pageWidth - 32) / 2;
 
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.3);
+  doc.roundedRect(14, boxY, halfW, 30, 1.5, 1.5, 'S');
+  doc.roundedRect(14 + halfW + 4, boxY, halfW, 30, 1.5, 1.5, 'S');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(100, 116, 139);
+  doc.text('CONSIGNEE / DELIVERY TO', 18, boxY + 6);
+  doc.setFontSize(10.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text(payload.consigneeName || '-', 18, boxY + 12);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(51, 65, 85);
+  if (payload.deliveryAddress) {
+    doc.text(doc.splitTextToSize(payload.deliveryAddress, halfW - 8).slice(0, 2), 18, boxY + 17);
+  }
+  const cityPhone = [payload.city ? `City: ${payload.city}` : '', payload.phone ? `Ph: ${payload.phone}` : '']
+    .filter(Boolean)
+    .join('  |  ');
+  if (cityPhone) {
+    doc.text(cityPhone, 18, boxY + 26.5);
+  }
+
+  const rx = 14 + halfW + 8;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(100, 116, 139);
+  doc.text('TRANSPORT & DISPATCH INFO', rx, boxY + 6);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`Parcels / Packets: ${payload.parcelsCount || '-'}`, rx, boxY + 12);
+  doc.text(`Transporter: ${payload.transporterName || '-'}`, rx, boxY + 17.5);
+  doc.text(`Vehicle #: ${payload.vehicleNumber || '-'}`, rx, boxY + 23);
+  doc.text(`LR / Bilty #: ${payload.lrNumber || '-'}`, rx, boxY + 28);
+
+  // Items Table (no rates, no GST, no GSTIN)
+  const tableRows = payload.items.map((item, idx) => [
+    String(idx + 1),
+    item.description,
+    `${item.qty} ${item.unit}`,
+    item.weightKg > 0 ? `${item.weightKg} kg` : '-',
+  ]);
+
+  const totalUnits = payload.items.reduce((s, i) => s + (Number(i.qty) || 0), 0);
+
+  autoTable(doc, {
+    startY: boxY + 36,
+    head: [['Sr.', 'Item Description', 'Qty / Unit', 'Weight (Kg)']],
+    body: tableRows,
+    foot: [[
+      '',
+      payload.parcelsCount ? `Total Parcels / Packets: ${payload.parcelsCount}` : 'Total',
+      `${totalUnits} Units`,
+      payload.totalWeightKg > 0 ? `${payload.totalWeightKg} kg` : '-',
+    ]],
+    theme: 'grid',
+    headStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold', lineColor: [15, 23, 42], lineWidth: 0.3 },
+    bodyStyles: { textColor: [15, 23, 42], fontSize: 9.5, lineColor: [148, 163, 184], lineWidth: 0.2 },
+    footStyles: { fillColor: [248, 250, 252], textColor: [15, 23, 42], fontStyle: 'bold', lineColor: [15, 23, 42], lineWidth: 0.3 },
+    columnStyles: {
+      0: { cellWidth: 14, halign: 'center' },
+      1: { cellWidth: 106 },
+      2: { cellWidth: 32, halign: 'right' },
+      3: { cellWidth: 30, halign: 'right' },
+    },
+    margin: { left: 14, right: 14 },
+  });
+
+  const sigY = ((doc as any).lastAutoTable?.finalY || 140) + 28;
+  doc.setDrawColor(71, 85, 105);
+  doc.setLineWidth(0.3);
+  doc.line(14, sigY, 64, sigY);
+  doc.line(pageWidth / 2 - 25, sigY, pageWidth / 2 + 25, sigY);
+  doc.line(pageWidth - 64, sigY, pageWidth - 14, sigY);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.setTextColor(15, 23, 42);
+  doc.text('Received Goods', 39, sigY + 5, { align: 'center' });
+  doc.text('Transporter / Driver', pageWidth / 2, sigY + 5, { align: 'center' });
+  doc.text('Signature', pageWidth - 39, sigY + 5, { align: 'center' });
+
+  const safeRef = (payload.refNo || 'DISPATCH').replace(/[^a-zA-Z0-9_-]/g, '_');
+  doc.save(`Transport_Copy_${safeRef}.pdf`);
+}

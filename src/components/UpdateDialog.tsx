@@ -9,6 +9,8 @@ import {
   FileText,
   Lock,
   Tag,
+  AlertCircle,
+  RotateCcw,
 } from 'lucide-react';
 import {
   VersionManager,
@@ -43,6 +45,10 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
   const [downloadProgress, setDownloadProgress] = useState<number>(0);
   const [downloadSpeed, setDownloadSpeed] = useState<string>('Checking speed...');
   const [downloadedBytes, setDownloadedBytes] = useState<string>('Preparing package...');
+  const [transferredMB, setTransferredMB] = useState<number>(0);
+  const [totalMB, setTotalMB] = useState<number>(0);
+  const [speedMBs, setSpeedMBs] = useState<number>(0);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const [showReleaseNotesModal, setShowReleaseNotesModal] = useState<boolean>(false);
   const fallbackTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -55,23 +61,42 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
 
   const applyProgressPayload = (progress: ElectronUpdateProgress) => {
     clearFallbackTimer();
-    const pct = Math.max(0, Math.min(100, Math.round(progress.percent ?? 0)));
+    const total = Number(progress.total || 0);
+    const transferred = Number(progress.transferred || 0);
+    const rawPct = progress.percent ?? (total > 0 ? (transferred / total) * 100 : 0);
+    const pct = Math.max(0, Math.min(100, Math.round(rawPct)));
+    const tMB =
+      typeof progress.transferredMB === 'number'
+        ? progress.transferredMB
+        : Number((transferred / (1024 * 1024)).toFixed(1));
+    const totMB =
+      typeof progress.totalMB === 'number'
+        ? progress.totalMB
+        : Number((total / (1024 * 1024)).toFixed(1));
+    const spd =
+      typeof progress.speedMBs === 'number'
+        ? progress.speedMBs
+        : Number((Number(progress.bytesPerSecond || 0) / (1024 * 1024)).toFixed(1));
+
+    setDownloadError(null);
     setDownloadProgress(pct);
+    setTransferredMB(tMB);
+    setTotalMB(totMB);
+    setSpeedMBs(spd);
     setIsDownloading(pct < 100);
 
-    if (typeof progress.transferred === 'number' && typeof progress.total === 'number' && progress.total > 0) {
-      setDownloadedBytes(`${formatMegabytes(progress.transferred)} MB / ${formatMegabytes(progress.total)} MB`);
-    } else {
+    if (totMB > 0) {
+      setDownloadedBytes(`${tMB.toFixed(1)} / ${totMB.toFixed(1)} MB`);
+    } else if (pct > 0) {
       setDownloadedBytes(`${pct}% downloaded`);
+    } else {
+      setDownloadedBytes('Starting download…');
     }
 
-    if (typeof progress.bytesPerSecond === 'number' && progress.bytesPerSecond > 0) {
-      const mbPerSec = progress.bytesPerSecond / (1024 * 1024);
-      setDownloadSpeed(
-        mbPerSec >= 1
-          ? `${mbPerSec.toFixed(1)} MB/s`
-          : `${Math.round(progress.bytesPerSecond / 1024)} KB/s`
-      );
+    if (spd > 0) {
+      setDownloadSpeed(`${spd.toFixed(1)} MB/s`);
+    } else if (typeof progress.bytesPerSecond === 'number' && progress.bytesPerSecond > 0) {
+      setDownloadSpeed(`${Math.round(progress.bytesPerSecond / 1024)} KB/s`);
     }
 
     if (pct >= 100) {
@@ -83,11 +108,15 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
 
   const beginDownloadTracking = (useElectronEvents: boolean) => {
     setIsDownloading(true);
+    setDownloadError(null);
     setAppReadOnlyMode(true);
     setDownloadProgress(0);
+    setTransferredMB(0);
+    setTotalMB(0);
+    setSpeedMBs(0);
 
     if (useElectronEvents) {
-      setDownloadedBytes('Waiting for update stream...');
+      setDownloadedBytes('Starting download…');
       setDownloadSpeed('Connecting...');
       return;
     }
@@ -153,15 +182,18 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
               window.electronAPI.downloadUpdate()
                 .then((dlRes) => {
                   if (dlRes && !dlRes.success) {
+                    const msg = dlRes.error || 'Download failed. Please retry.';
                     setIsDownloading(false);
                     setAppReadOnlyMode(false);
+                    setDownloadError(msg);
                     setUpdateStage('none');
-                    if (onNotify) onNotify(`Update download failed: ${dlRes.error || 'Please retry later.'}`);
+                    if (onNotify) onNotify(`Update download failed: ${msg}`);
                   }
                 })
-                .catch(() => {
+                .catch((err) => {
                   setIsDownloading(false);
                   setAppReadOnlyMode(false);
+                  setDownloadError(err?.message || 'Download failed. Please retry.');
                   setUpdateStage('none');
                 });
             }
@@ -256,8 +288,9 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
           setIsDownloading(false);
           setIsRestarting(false);
           setAppReadOnlyMode(false);
-          setUpdateStage('none');
           const msg = typeof err === 'string' ? err : err?.message || 'Update download failed.';
+          setDownloadError(msg);
+          setUpdateStage('none');
           if (onNotify) onNotify(`Update error: ${msg}`);
         });
         if (typeof unsub === 'function') unsubscribers.push(unsub);
@@ -320,31 +353,120 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
 
   return (
     <>
-      {/* 1. BOTTOM-RIGHT FLOATING UPDATE BADGE (NEVER OBSTRUCTS TOP BAR) */}
-      {updateInfo?.hasUpdate && updateStage === 'none' && (
-        <div className="fixed bottom-5 right-5 z-50 animate-fade-in font-sans">
-          <button
-            type="button"
-            onClick={() => setUpdateStage(isUpdateReady ? 'ready_to_restart' : 'notice_downloading')}
-            className="flex items-center gap-2 px-3.5 py-2 bg-[#C87D4B] hover:bg-[#D48853] text-white font-bold text-xs rounded-xl shadow-lg border border-white/25 transition-all cursor-pointer"
-            title={
-              isUpdateReady
-                ? 'Click to restart and apply downloaded software update'
-                : 'Click to view background update download progress'
-            }
-          >
-            {isUpdateReady ? (
-              <>
-                <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                <span>Update v{latestVer} Ready • Restart App</span>
-              </>
-            ) : (
-              <>
-                <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
-                <span>Downloading Update v{latestVer} ({downloadProgress}%)</span>
-              </>
-            )}
-          </button>
+      {/* 1. BOTTOM-RIGHT FLOATING UPDATE TOAST (NEVER OBSTRUCTS TOP BAR) */}
+      {(updateInfo?.hasUpdate || downloadError) && updateStage === 'none' && (
+        <div className="fixed bottom-5 right-5 z-50 animate-fade-in font-sans max-w-sm">
+          {downloadError ? (
+            <div className="bg-rose-600 text-white rounded-xl shadow-xl border border-rose-300/60 p-3 space-y-2 min-w-[270px]">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2 min-w-0">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-100" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-black">Update v{latestVer} Download Failed</div>
+                    <div className="text-[11px] text-rose-100 break-words leading-snug">
+                      {downloadError}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDownloadError(null)}
+                  className="p-0.5 text-rose-100 hover:text-white cursor-pointer shrink-0"
+                  title="Dismiss error"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDownloadError(null);
+                    sessionStorage.removeItem(`jainam_update_notified_${latestVer}`);
+                    checkVersion();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 bg-white text-rose-700 hover:bg-rose-50 font-black text-[11px] rounded-lg cursor-pointer shadow-2xs"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Retry Download</span>
+                </button>
+              </div>
+            </div>
+          ) : isUpdateReady ? (
+            <button
+              type="button"
+              onClick={() => setUpdateStage('ready_to_restart')}
+              className="flex items-center gap-2 px-3.5 py-2.5 bg-[#C87D4B] hover:bg-[#D48853] text-white font-bold text-xs rounded-xl shadow-lg border border-white/25 transition-all cursor-pointer"
+              title="Click to restart and apply downloaded software update"
+            >
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span>Update v{latestVer} Ready • Restart App</span>
+            </button>
+          ) : (
+            <div
+              onClick={() => setUpdateStage('notice_downloading')}
+              className="group bg-[#243333] text-white rounded-xl shadow-xl border border-[#C87D4B]/70 px-3.5 py-2.5 space-y-1.5 min-w-[265px] cursor-pointer hover:border-[#C87D4B] transition-all tabular-nums"
+              title="Click to view download details"
+            >
+              <div className="flex items-center justify-between gap-2 text-xs font-bold">
+                <span className="inline-flex items-center gap-1.5 truncate">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0 text-[#C87D4B]" />
+                  <span className="truncate">
+                    {downloadProgress === 0 && totalMB <= 0
+                      ? 'Starting download…'
+                      : `Downloading v${latestVer} • ${downloadProgress}%`}
+                  </span>
+                </span>
+                <div
+                  className="hidden group-hover:flex items-center gap-1 shrink-0"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sessionStorage.removeItem(`jainam_update_notified_${latestVer}`);
+                      checkVersion();
+                    }}
+                    className="p-1 text-slate-300 hover:text-amber-300 hover:bg-white/10 rounded cursor-pointer"
+                    title="Retry download"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsDownloading(false);
+                      setAppReadOnlyMode(false);
+                      setUpdateInfo(null);
+                    }}
+                    className="p-1 text-slate-300 hover:text-rose-300 hover:bg-white/10 rounded cursor-pointer"
+                    title="Cancel / hide download toast"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Animated Horizontal Progress Bar */}
+              <div className="w-full h-1.5 bg-white/15 rounded-full overflow-hidden">
+                {downloadProgress === 0 && totalMB <= 0 ? (
+                  <div className="h-full w-2/5 bg-gradient-to-r from-[#C87D4B] via-amber-300 to-[#C87D4B] rounded-full animate-pulse" />
+                ) : (
+                  <div
+                    className="h-full bg-[#C87D4B] rounded-full transition-all duration-300"
+                    style={{ width: `${Math.max(4, downloadProgress)}%` }}
+                  />
+                )}
+              </div>
+
+              {totalMB > 0 && (
+                <div className="text-[10px] text-slate-300 font-mono leading-none">
+                  {transferredMB.toFixed(1)} / {totalMB.toFixed(1)} MB
+                  {speedMBs > 0 ? ` • ${speedMBs.toFixed(1)} MB/s` : ''}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 

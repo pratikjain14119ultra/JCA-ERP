@@ -2,6 +2,17 @@ import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { Bill, Party, LineItem, UnitType, TaxType, ManufacturerPaymentModeType, OrderStatus, CatalogProduct, DocumentAttachment } from '../types';
 import { formatCurrency, formatDate, calculateNextBillNumbers } from '../utils/formatters';
+import {
+  type BillSeriesId,
+  SERIES_META,
+  getSeriesTrackerSnapshot,
+  getBillSeriesId,
+  recordManualSeriesNumber,
+  checkSeriesDuplicate,
+  getTodayIsoDate,
+  formatDateDDMMYYYY,
+  parseDDMMYYYYToIso,
+} from '../utils/seriesNumbering';
 import { getStoredGoLiveDate, isDateBeforeGoLive, formatIsoToDDMMYYYY } from '../utils/goLiveUtils';
 import { getSavedCities, rememberCity } from '../utils/citySuggestions';
 import { validateBillLineItems, checkDuplicateBillRef } from '../utils/formSanitizer';
@@ -905,28 +916,40 @@ export const BillForm: React.FC<Props> = ({
     );
 
   const autoNumbers = calculateNextBillNumbers(existingBills);
+  const seriesSnapshot = React.useMemo(() => getSeriesTrackerSnapshot(existingBills), [existingBills]);
   const initialIsPurchaseOnly = Boolean(
     initialRefBill &&
       (initialRefBill.customerId === 'self_warehouse' ||
         ((initialRefBill.totalSaleAmount || 0) <= 0 && (initialRefBill.totalCostAmount || 0) > 0))
   );
 
+  // Default to Series 3 for every new sales bill
+  const initialSeries: BillSeriesId = initialRefBill
+    ? getBillSeriesId(initialRefBill)
+    : 'series_3';
+
+  const [billSeries, setBillSeries] = useState<BillSeriesId>(initialSeries);
+  const [roundOff, setRoundOff] = useState<number>(initialRefBill?.roundOff || 0);
+
   const [masterRefNo, setMasterRefNo] = useState(
     initialIsPurchaseOnly
       ? initialRefBill?.billNumber || initialRefBill?.masterRefNo || ''
-      : initialRefBill?.masterRefNo || initialBillNumber || autoNumbers.masterRefNo
+      : initialRefBill?.masterRefNo || initialBillNumber || seriesSnapshot[initialSeries].nextAuto
   );
   const [billNumber, setBillNumber] = useState(
     initialIsPurchaseOnly
       ? initialRefBill?.billNumber || ''
       : initialRefBill?.billNumber ||
         initialBillNumber ||
-        (initialRefBill?.customerTaxType === 'non_gst' ? autoNumbers.nonGstBillNo : autoNumbers.gstBillNo)
+        seriesSnapshot[initialSeries].nextAuto
   );
-  const [date, setDate] = useState(initialRefBill?.date || new Date().toISOString().split('T')[0]);
+  const todayIso = getTodayIsoDate();
+  const [date, setDate] = useState(initialRefBill?.date || todayIso);
+  const [dateDisplay, setDateDisplay] = useState(formatDateDDMMYYYY(initialRefBill?.date || todayIso));
+  const hiddenDatePickerRef = React.useRef<HTMLInputElement | null>(null);
   const [isHistorical, setIsHistorical] = useState<boolean>(() => {
     if (initialRefBill?.isHistorical !== undefined) return Boolean(initialRefBill.isHistorical);
-    return isDateBeforeGoLive(initialRefBill?.date || new Date().toISOString().split('T')[0], effectiveGoLiveDate);
+    return isDateBeforeGoLive(initialRefBill?.date || todayIso, effectiveGoLiveDate);
   });
   const [dueDate, setDueDate] = useState(
     initialRefBill?.dueDate || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
@@ -1763,15 +1786,41 @@ export const BillForm: React.FC<Props> = ({
   const itemsCostTotal = items.reduce((sum, i) => sum + i.buyAmount, 0);
 
   const subtotalSale = itemsSaleTotal + (Number(stereoDyeSale) || 0);
-  const gstAmountSale = custTaxType === 'gst' ? subtotalSale * 0.18 : 0;
-  const totalSaleAmount = subtotalSale + gstAmountSale;
+  const isSeries2 = billSeries === 'series_2';
+  const effectiveCustTaxType: TaxType = isSeries2 ? 'non_gst' : custTaxType;
+  const gstAmountSale = isSeries2 ? 0 : effectiveCustTaxType === 'gst' ? subtotalSale * 0.18 : 0;
+  const safeRoundOff = Number.isFinite(Number(roundOff)) ? Number(roundOff) : 0;
+  const totalSaleAmount = Math.max(0, subtotalSale + gstAmountSale + safeRoundOff);
 
   const subtotalCost = itemsCostTotal + (Number(stereoDyeCost) || 0);
-  const gstAmountCost = mfgTaxType === 'gst' ? subtotalCost * 0.18 : 0;
+  const gstAmountCost = isSeries2 ? 0 : mfgTaxType === 'gst' ? subtotalCost * 0.18 : 0;
   const totalCostAmount = subtotalCost + gstAmountCost;
 
   const netProfit = subtotalSale - subtotalCost;
   const profitMarginPercent = subtotalSale > 0 ? Math.round((netProfit / subtotalSale) * 10000) / 100 : 0;
+
+  const activeSeriesNextAuto = seriesSnapshot[billSeries].nextAuto;
+  const isDuplicateInSeries = React.useMemo(
+    () =>
+      !(totalSaleAmount <= 0 && totalCostAmount > 0) &&
+      checkSeriesDuplicate(billSeries, billNumber, existingBills, initialBillToEdit?.id),
+    [billSeries, billNumber, existingBills, initialBillToEdit?.id, totalSaleAmount, totalCostAmount]
+  );
+
+  const handleSelectSeries = (nextSeries: BillSeriesId) => {
+    setBillSeries(nextSeries);
+    if (nextSeries === 'series_1') {
+      setCustTaxType('gst');
+    } else if (nextSeries === 'series_2') {
+      setCustTaxType('non_gst');
+    }
+    const isPurchaseMode = totalSaleAmount <= 0 && totalCostAmount > 0;
+    if (!isPurchaseMode && !isEditing) {
+      const nextNo = seriesSnapshot[nextSeries].nextAuto;
+      setBillNumber(nextNo);
+      setMasterRefNo(nextNo);
+    }
+  };
 
   const custBalDue = Math.max(0, totalSaleAmount - custAdvance);
   const mfgBalDue = Math.max(0, totalCostAmount - mfgAdvance);
@@ -1895,7 +1944,7 @@ export const BillForm: React.FC<Props> = ({
       customerEmail: custEmailInput.trim(),
       customerWhatsapp: custWhatsappInput.trim(),
       customerGstin: custGstinInput.trim(),
-      customerTaxType: custTaxType,
+      customerTaxType: effectiveCustTaxType,
       customerCreditLimit: activeCustomerCreditLimit > 0 ? activeCustomerCreditLimit : undefined,
       manufacturerId:
         mfgMode === 'new' || manufacturers.length === 0 || !selectedMfgId
@@ -1915,10 +1964,13 @@ export const BillForm: React.FC<Props> = ({
         description: i.description.trim() || 'Packaging Material Item',
       })),
       subtotalSale,
-      gstAmountSale,
+      gstAmountSale: isSeries2 ? 0 : gstAmountSale,
       totalSaleAmount,
+      roundOff: safeRoundOff !== 0 ? safeRoundOff : undefined,
+      billSeries: isPurchaseOnly ? (isSeries2 ? 'series_2' : 'series_1') : billSeries,
+      isNonGstVault: isSeries2 || (isPurchaseOnly && mfgTaxType === 'non_gst') || effectiveCustTaxType === 'non_gst',
       subtotalCost,
-      gstAmountCost,
+      gstAmountCost: isSeries2 ? 0 : gstAmountCost,
       totalCostAmount,
       netProfit,
       profitMarginPercent,
@@ -2054,6 +2106,11 @@ export const BillForm: React.FC<Props> = ({
 
     if (custCity) rememberCity(custCity);
     if (mfgCity) rememberCity(mfgCity);
+
+    // Update live 3-series sequence counter (auto-continues from manual overrides like 142 -> 143)
+    if (!isPurchaseOnly) {
+      recordManualSeriesNumber(billSeries, savedBillObj.billNumber);
+    }
 
     onSaveBill(savedBillObj);
 
@@ -2196,11 +2253,62 @@ export const BillForm: React.FC<Props> = ({
               </div>
 
               <div className="flex items-center gap-2 self-start sm:self-auto">
-                <span className="text-[10px] font-extrabold text-slate-700 bg-slate-100 border border-slate-200 px-2.5 py-1 rounded-full">
-                  {custTaxType === 'non_gst' ? 'Non-GST Sequence' : 'GST 18% Sequence'}
+                <span className={`text-[10px] font-extrabold px-2.5 py-1 rounded-full border ${
+                  billSeries === 'series_2'
+                    ? 'text-amber-900 bg-amber-50 border-amber-200'
+                    : billSeries === 'series_1'
+                    ? 'text-emerald-900 bg-emerald-50 border-emerald-200'
+                    : 'text-indigo-900 bg-indigo-50 border-indigo-200'
+                }`}>
+                  {billSeries === 'series_2'
+                    ? 'Series 2 · Estimate (No GST)'
+                    : billSeries === 'series_1'
+                    ? 'Series 1 · GST Tax Invoice'
+                    : 'Series 3 · Default Sales'}
                 </span>
               </div>
             </div>
+
+            {/* 3-Series Selector Bar (Sales Bills — Default Series 3) */}
+            {!(totalSaleAmount <= 0 && totalCostAmount > 0) && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {(['series_1', 'series_2', 'series_3'] as BillSeriesId[]).map((sId) => {
+                  const meta = SERIES_META[sId];
+                  const active = billSeries === sId;
+                  const nextNo = seriesSnapshot[sId].nextAuto;
+                  const colorCls =
+                    sId === 'series_1'
+                      ? active
+                        ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
+                        : 'bg-emerald-50/60 text-emerald-900 border-emerald-200 hover:bg-emerald-50'
+                      : sId === 'series_2'
+                      ? active
+                        ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                        : 'bg-amber-50/60 text-amber-900 border-amber-200 hover:bg-amber-50'
+                      : active
+                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                      : 'bg-indigo-50/60 text-indigo-900 border-indigo-200 hover:bg-indigo-50';
+                  return (
+                    <button
+                      key={sId}
+                      type="button"
+                      onClick={() => handleSelectSeries(sId)}
+                      className={`px-3 py-2 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between gap-2 ${colorCls}`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-black truncate">{meta.label}</div>
+                        <div className={`text-[10px] font-medium truncate ${active ? 'text-white/85' : 'text-slate-500'}`}>
+                          {meta.docLabel.replace(' #', '')} · {sId === 'series_2' ? 'Zero Tax' : sId === 'series_1' ? 'With GST' : 'Default'}
+                        </div>
+                      </div>
+                      <span className={`text-[10px] font-mono font-black px-1.5 py-0.5 rounded shrink-0 ${active ? 'bg-black/20 text-white' : 'bg-white text-slate-800 border border-slate-200'}`}>
+                        {nextNo}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {/* Bill Info Grid */}
             <div className="grid grid-cols-1 md:grid-cols-5 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-200/80 text-xs">
@@ -2208,7 +2316,7 @@ export const BillForm: React.FC<Props> = ({
               <label className="block font-bold text-indigo-700 mb-1">
                 {totalSaleAmount <= 0 && totalCostAmount > 0
                   ? 'Vendor Invoice Ref # (Series 3)'
-                  : 'Master Serial Ref # (Sales Master)'}
+                  : 'Master Serial Ref #'}
               </label>
               <input
                 type="text"
@@ -2221,7 +2329,7 @@ export const BillForm: React.FC<Props> = ({
                   }
                 }}
                 className="w-full px-3 py-2 bg-indigo-50/50 border border-indigo-200 rounded-lg font-extrabold text-indigo-900"
-                placeholder={totalSaleAmount <= 0 && totalCostAmount > 0 ? 'e.g. RI/2026-27/369' : 'e.g. JP-2627-001'}
+                placeholder={totalSaleAmount <= 0 && totalCostAmount > 0 ? 'e.g. RI/2026-27/369' : activeSeriesNextAuto}
               />
             </div>
 
@@ -2230,28 +2338,27 @@ export const BillForm: React.FC<Props> = ({
                 <label className="block font-bold text-slate-800 text-xs">
                   {totalSaleAmount <= 0 && totalCostAmount > 0
                     ? 'Vendor Invoice #'
-                    : 'Tax Invoice / Bill #'}
+                    : SERIES_META[billSeries].docLabel}
                 </label>
                 {!(totalSaleAmount <= 0 && totalCostAmount > 0) && (
                   <div className="flex items-center gap-1.5">
                     <span className="text-[10px] font-extrabold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200">
-                      Next {custTaxType === 'non_gst' ? 'Non-GST' : 'GST'}:{' '}
-                      <strong className="text-indigo-950 font-black">
-                        {custTaxType === 'non_gst' ? autoNumbers.nonGstBillNo : autoNumbers.gstBillNo}
+                      Next:{' '}
+                      <strong className="text-indigo-950 font-black font-mono">
+                        {activeSeriesNextAuto}
                       </strong>
                     </span>
-                    {billNumber !== (custTaxType === 'non_gst' ? autoNumbers.nonGstBillNo : autoNumbers.gstBillNo) && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setBillNumber(custTaxType === 'non_gst' ? autoNumbers.nonGstBillNo : autoNumbers.gstBillNo)
-                        }
-                        className="text-[10px] font-bold text-slate-600 hover:text-indigo-600 bg-slate-100 hover:bg-indigo-50 px-1.5 py-0.5 rounded border border-slate-200 transition-colors cursor-pointer"
-                        title="Reset to next sequential bill number"
-                      >
-                        ↺ Use Next
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBillNumber(activeSeriesNextAuto);
+                        setMasterRefNo(activeSeriesNextAuto);
+                      }}
+                      className="text-[10px] font-bold text-slate-700 hover:text-indigo-700 bg-slate-100 hover:bg-indigo-50 px-2 py-0.5 rounded border border-slate-200 transition-colors cursor-pointer"
+                      title={`Reset to next auto number (${activeSeriesNextAuto})`}
+                    >
+                      Auto
+                    </button>
                   </div>
                 )}
               </div>
@@ -2259,15 +2366,38 @@ export const BillForm: React.FC<Props> = ({
               <input
                 type="text"
                 value={billNumber}
-                onChange={(e) => setBillNumber(e.target.value)}
-                className="w-full px-3 py-1.5 bg-slate-50 focus:bg-white border border-slate-300 focus:border-indigo-500 rounded-lg font-black text-slate-900 text-sm tracking-wide"
-                placeholder={totalSaleAmount <= 0 && totalCostAmount > 0 ? 'e.g. RI/2026-27/369' : 'e.g. JP-2627-001'}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setBillNumber(val);
+                  if (!(totalSaleAmount <= 0 && totalCostAmount > 0)) {
+                    setMasterRefNo(val);
+                  }
+                }}
+                className={`w-full px-3 py-1.5 bg-slate-50 focus:bg-white border rounded-lg font-black text-slate-900 text-sm tracking-wide font-mono ${
+                  isDuplicateInSeries
+                    ? 'border-rose-400 focus:border-rose-500 bg-rose-50/40'
+                    : 'border-slate-300 focus:border-indigo-500'
+                }`}
+                placeholder={
+                  totalSaleAmount <= 0 && totalCostAmount > 0
+                    ? 'e.g. RI/2026-27/369'
+                    : activeSeriesNextAuto
+                }
               />
+
+              {isDuplicateInSeries && (
+                <div className="flex items-center gap-1.5 text-[10px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-md px-2 py-1">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Duplicate number: <strong>{billNumber}</strong> already exists in {SERIES_META[billSeries].shortLabel}.
+                  </span>
+                </div>
+              )}
 
               {/* Dynamic Prefix Selector & Live Previews (Sales Bills only) */}
               {!(totalSaleAmount <= 0 && totalCostAmount > 0) && (
                 <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                  <span className="text-[10px] font-bold text-slate-500 shrink-0">Prefix Previews:</span>
+                  <span className="text-[10px] font-bold text-slate-500 shrink-0">Quick Prefix:</span>
                   {PREFIX_PRESETS.map((item) => {
                     const nextNo = getNextAvailableNumberForPrefix(item.prefix);
                     const isActive = billNumber.startsWith(item.prefix);
@@ -2276,24 +2406,18 @@ export const BillForm: React.FC<Props> = ({
                         key={item.prefix}
                         type="button"
                         onClick={() => {
-                          setCustTaxType(item.taxType);
+                          if (!isSeries2) setCustTaxType(item.taxType);
                           setBillNumber(nextNo);
+                          setMasterRefNo(nextNo);
                         }}
                         className={`text-[10px] font-bold px-2 py-0.5 rounded-md border transition-all cursor-pointer flex items-center gap-1 ${
                           isActive
                             ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
                             : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200 hover:border-slate-300'
                         }`}
-                        title={`Select ${item.description} prefix (${item.prefix}). Next sequence #: ${nextNo}`}
+                        title={`Use ${item.description} prefix (${item.prefix}). Next: ${nextNo}`}
                       >
                         <span>{item.label}</span>
-                        <span
-                          className={`text-[9px] px-1 rounded font-black ${
-                            isActive ? 'bg-indigo-800 text-indigo-100' : 'bg-slate-200 text-slate-800'
-                          }`}
-                        >
-                          {nextNo}
-                        </span>
                       </button>
                     );
                   })}
@@ -2302,17 +2426,48 @@ export const BillForm: React.FC<Props> = ({
             </div>
 
             <div className="md:col-span-1">
-              <label className="block font-bold text-slate-700 mb-1">Bill Date</label>
-              <input
-                type="date"
-                value={date}
-                onChange={(e) => {
-                  const nextDate = e.target.value;
-                  setDate(nextDate);
-                  setIsHistorical(isDateBeforeGoLive(nextDate, effectiveGoLiveDate));
-                }}
-                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-slate-900 font-medium"
-              />
+              <label className="block font-bold text-slate-700 mb-1">Date (DD-MM-YYYY)</label>
+              <div className="relative flex items-center">
+                <input
+                  type="text"
+                  value={dateDisplay}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setDateDisplay(raw);
+                    const iso = parseDDMMYYYYToIso(raw);
+                    if (iso) {
+                      setDate(iso);
+                      setIsHistorical(isDateBeforeGoLive(iso, effectiveGoLiveDate));
+                    }
+                  }}
+                  onBlur={() => {
+                    const iso = parseDDMMYYYYToIso(dateDisplay);
+                    if (iso) {
+                      setDateDisplay(formatDateDDMMYYYY(iso));
+                    } else {
+                      setDateDisplay(formatDateDDMMYYYY(date));
+                    }
+                  }}
+                  placeholder="DD-MM-YYYY"
+                  className="w-full pl-3 pr-8 py-2 bg-white border border-slate-200 rounded-lg text-slate-900 font-mono font-bold"
+                />
+                <input
+                  ref={hiddenDatePickerRef}
+                  type="date"
+                  value={date}
+                  onChange={(e) => {
+                    const nextDate = e.target.value;
+                    if (!nextDate) return;
+                    setDate(nextDate);
+                    setDateDisplay(formatDateDDMMYYYY(nextDate));
+                    setIsHistorical(isDateBeforeGoLive(nextDate, effectiveGoLiveDate));
+                  }}
+                  className="absolute right-0 w-7 h-full opacity-0 cursor-pointer"
+                  aria-label="Pick bill date"
+                  title="Pick date from calendar"
+                />
+                <span className="pointer-events-none absolute right-2 text-slate-400 text-[11px]">📅</span>
+              </div>
             </div>
 
             <div className="md:col-span-1">
@@ -2576,6 +2731,7 @@ export const BillForm: React.FC<Props> = ({
               attachmentError={attachmentError}
               attachmentInputRef={attachmentInputRef}
               attachments={attachments}
+              billSeries={billSeries}
               creditLimitExceededBy={creditLimitExceededBy}
               custAdvance={custAdvance}
               custName={custName}
@@ -2590,6 +2746,7 @@ export const BillForm: React.FC<Props> = ({
               orderStatus={orderStatus}
               profitMarginPercent={profitMarginPercent}
               projectedCustomerBalance={projectedCustomerBalance}
+              roundOff={roundOff}
               setAttachmentError={setAttachmentError}
               setAttachments={setAttachments}
               setCustAdvance={setCustAdvance}
@@ -2598,6 +2755,7 @@ export const BillForm: React.FC<Props> = ({
               setMfgAdvance={setMfgAdvance}
               setNotes={setNotes}
               setOrderStatus={setOrderStatus}
+              setRoundOff={setRoundOff}
               setViewingAttachment={setViewingAttachment}
               subtotalCost={subtotalCost}
               subtotalSale={subtotalSale}

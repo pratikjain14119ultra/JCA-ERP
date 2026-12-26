@@ -10,6 +10,7 @@ export interface BillSummaryTotalsProps {
   attachmentError: any;
   attachmentInputRef: any;
   attachments: any;
+  billSeries?: any;
   creditLimitExceededBy: any;
   custAdvance: any;
   custName: any;
@@ -24,6 +25,7 @@ export interface BillSummaryTotalsProps {
   orderStatus: any;
   profitMarginPercent: any;
   projectedCustomerBalance: any;
+  roundOff?: any;
   setAttachmentError: any;
   setAttachments: any;
   setCustAdvance: any;
@@ -32,6 +34,7 @@ export interface BillSummaryTotalsProps {
   setMfgAdvance: any;
   setNotes: any;
   setOrderStatus: any;
+  setRoundOff?: any;
   setViewingAttachment: any;
   subtotalCost: any;
   subtotalSale: any;
@@ -39,7 +42,8 @@ export interface BillSummaryTotalsProps {
   totalSaleAmount: any;
 }
 
-export const BillSummaryTotals: React.FC<BillSummaryTotalsProps> = ({ activeCustomerCreditLimit, attachmentError, attachmentInputRef, attachments, creditLimitExceededBy, custAdvance, custName, formatFileSize, handleAttachmentFiles, isCreditLimitExceeded, isDraggingAttachments, isPdfAttachment, mfgAdvance, netProfit, notes, orderStatus, profitMarginPercent, projectedCustomerBalance, setAttachmentError, setAttachments, setCustAdvance, setIsDraggingAttachments, setIsScanModalOpen, setMfgAdvance, setNotes, setOrderStatus, setViewingAttachment, subtotalCost, subtotalSale, totalCostAmount, totalSaleAmount }) => {
+export const BillSummaryTotals: React.FC<BillSummaryTotalsProps> = ({ activeCustomerCreditLimit, attachmentError, attachmentInputRef, attachments, billSeries, creditLimitExceededBy, custAdvance, custName, formatFileSize, handleAttachmentFiles, isCreditLimitExceeded, isDraggingAttachments, isPdfAttachment, mfgAdvance, netProfit, notes, orderStatus, profitMarginPercent, projectedCustomerBalance, roundOff = 0, setAttachmentError, setAttachments, setCustAdvance, setIsDraggingAttachments, setIsScanModalOpen, setMfgAdvance, setNotes, setOrderStatus, setRoundOff, setViewingAttachment, subtotalCost, subtotalSale, totalCostAmount, totalSaleAmount }) => {
+  const isSeries2 = billSeries === 'series_2';
   return (
     <>
           <div className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-2xs space-y-5">
@@ -77,15 +81,24 @@ export const BillSummaryTotals: React.FC<BillSummaryTotalsProps> = ({ activeCust
 
               <div className="grid grid-cols-3 gap-4 text-xs">
                 <div>
-                  <span className="text-slate-400 text-[10px] uppercase font-bold">Total Customer Sale</span>
+                  <span className="text-slate-400 text-[10px] uppercase font-bold">
+                    {isSeries2 ? 'Grand Total (Estimate)' : 'Total Customer Sale'}
+                  </span>
                   <p className="text-lg font-extrabold text-white">{formatCurrency(totalSaleAmount)}</p>
-                  <p className="text-[10px] text-slate-400">Excl GST: {formatCurrency(subtotalSale)}</p>
+                  {!isSeries2 && (
+                    <p className="text-[10px] text-slate-400">Excl GST: {formatCurrency(subtotalSale)}</p>
+                  )}
+                  {isSeries2 && (
+                    <p className="text-[10px] text-amber-300 font-semibold">Subtotal: {formatCurrency(subtotalSale)}</p>
+                  )}
                 </div>
 
                 <div>
                   <span className="text-slate-400 text-[10px] uppercase font-bold">Total Mfg Cost</span>
                   <p className="text-lg font-extrabold text-slate-200">{formatCurrency(totalCostAmount)}</p>
-                  <p className="text-[10px] text-slate-400">Excl GST: {formatCurrency(subtotalCost)}</p>
+                  {!isSeries2 && (
+                    <p className="text-[10px] text-slate-400">Excl GST: {formatCurrency(subtotalCost)}</p>
+                  )}
                 </div>
 
                 <div>
@@ -93,6 +106,19 @@ export const BillSummaryTotals: React.FC<BillSummaryTotalsProps> = ({ activeCust
                   <p className="text-lg font-extrabold text-emerald-400">{formatCurrency(netProfit)}</p>
                 </div>
               </div>
+              {setRoundOff && (
+                <div className="pt-2 border-t border-indigo-900/80 flex items-center justify-between gap-3 text-xs">
+                  <label className="text-slate-300 font-semibold">Round Off (±₹)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={roundOff}
+                    onChange={(e) => setRoundOff(parseFloat(e.target.value) || 0)}
+                    placeholder="0.00"
+                    className="w-28 px-2.5 py-1 bg-white/10 border border-white/20 rounded-lg text-white font-mono font-bold text-right focus:outline-none focus:border-amber-400"
+                  />
+                </div>
+              )}
             </div>
 
             {/* Advances & Order Status */}

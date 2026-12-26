@@ -232,13 +232,24 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
   const isA4 = paperSize === 'A4';
   const isLandscape = paperOrientation === 'landscape';
-  const isNonGst = bill.customerTaxType === 'non_gst' || bill.billType === 'non_gst';
+  const isNonGst =
+    bill.billSeries === 'series_2' ||
+    (bill.billSeries !== 'series_1' &&
+      (bill.customerTaxType === 'non_gst' || (bill as any).billType === 'non_gst' || bill.isNonGstVault === true));
 
   // Paper Dimensions for Preview Container
   const sheetWidth = isThermal ? '80mm' : isA4 ? (isLandscape ? '297mm' : '210mm') : (isLandscape ? '210mm' : '148mm');
   const sheetMinHeight = isThermal ? 'auto' : isA4 ? (isLandscape ? '210mm' : '297mm') : (isLandscape ? '148mm' : '210mm');
 
+  const formatEstimateDate = (rawDate?: string) => {
+    if (!rawDate) return '-';
+    const m = rawDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return `${m[3]}-${m[2]}-${m[1]}`;
+    return formatDate(rawDate);
+  };
+
   const formatRefNo = (rawNum: string) => {
+    if (isNonGst) return rawNum || bill.billNumber || bill.masterRefNo || 'EST-001';
     if (!rawNum) return 'JP-2627-001';
     const digitsMatch = rawNum.match(/\d+$/);
     if (digitsMatch) {
@@ -851,17 +862,14 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                       </div>
 
                       <div className="text-right">
-                        <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-                          {printMode === 'customer' ? 'Customer Copy' : 'File Copy (+ Cost)'}
-                        </div>
                         <div className="text-2xl font-black text-slate-900 uppercase tracking-tight">
-                          Estimate
+                          ESTIMATE
                         </div>
-                        <div className="text-xs font-bold text-slate-900 mt-1">
-                          Estimate. : {formatRefNo(bill.masterRefNo || bill.billNumber)}
+                        <div className="text-xs font-bold text-slate-900 mt-1 font-mono">
+                          Ref/No: {formatRefNo(bill.billNumber || bill.masterRefNo || '')}
                         </div>
-                        <div className="text-xs text-slate-700 font-semibold mt-0.5">
-                          Date : {formatDate(bill.date)}
+                        <div className="text-xs text-slate-700 font-semibold mt-0.5 font-mono">
+                          Date: {formatEstimateDate(bill.date)}
                         </div>
                       </div>
                     </div>
@@ -936,7 +944,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                               {totalQty} {mainUnit}
                             </td>
                             <td className="p-2 border-r border-slate-900 text-right font-black text-slate-900 text-sm">
-                              Total Amount ₹
+                              Grand Total ₹
                             </td>
                             <td className="p-2 text-right font-black text-base text-slate-900">
                               {Math.round(bill.totalSaleAmount).toLocaleString('en-IN')}
@@ -1002,9 +1010,14 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                     </div>
                   )}
 
-                  {/* Footer */}
-                  <div className="text-center text-xs text-slate-500 font-medium italic pt-2 pb-1">
-                    This is a Computer Generated Estimate.
+                  {/* Plain Estimate Signature Block */}
+                  <div className="flex justify-between items-end pt-8 pb-1 text-xs font-bold text-slate-700">
+                    <div className="w-36 border-t border-slate-500 pt-1 text-center">
+                      Received Goods
+                    </div>
+                    <div className="w-36 border-t border-slate-500 pt-1 text-center">
+                      Signature
+                    </div>
                   </div>
                 </div>
               ) : (

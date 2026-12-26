@@ -58,6 +58,8 @@ import { usePrintSettings } from '../hooks/usePrintSettings';
 import { BillsSummaryCards } from './bills/BillsSummaryCards';
 import { BillsFilterBar } from './bills/BillsFilterBar';
 import { BillsTable } from './bills/BillsTable';
+import { ActiveSeriesTracker } from './bills/ActiveSeriesTracker';
+import { TransportCopyModal } from './TransportCopyModal';
 
 interface Props {
   bills: Bill[];
@@ -213,6 +215,7 @@ export const BillsList: React.FC<Props> = ({
   const [selectedBillIds, setSelectedBillIds] = useState<string[]>([]);
   const [selectedBillForPrint, setSelectedBillForPrint] = useState<Bill | null>(null);
   const [selectedBillForEmail, setSelectedBillForEmail] = useState<Bill | null>(null);
+  const [selectedBillForTransportCopy, setSelectedBillForTransportCopy] = useState<Bill | null>(null);
   const [isBulkPrintQueueOpen, setIsBulkPrintQueueOpen] = useState<boolean>(false);
   const [isSingleBatchPrintOpen, setIsSingleBatchPrintOpen] = useState<boolean>(false);
   const [selectedBillForReminder, setSelectedBillForReminder] = useState<Bill | null>(null);
@@ -870,6 +873,9 @@ export const BillsList: React.FC<Props> = ({
         totalFilteredDue={totalFilteredDue}
         totalFilteredPaid={totalFilteredPaid}
       />
+
+      {/* LIVE 3-SERIES NUMBERING TRACKER */}
+      <ActiveSeriesTracker bills={bills} />
 
       {/* Header Controls */}
       <div className="flex flex-col gap-3 bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs">
@@ -1783,6 +1789,7 @@ export const BillsList: React.FC<Props> = ({
         onEditBill={onEditBill}
         onOpenBulkWhatsApp={onOpenBulkWhatsApp}
         onOpenRecentActions={onOpenRecentActions}
+        onOpenTransportCopy={setSelectedBillForTransportCopy}
         onSelectBill={onSelectBill}
         overdueBillsInView={overdueBillsInView}
         overdueBillsList={overdueBillsList}
@@ -1797,6 +1804,13 @@ export const BillsList: React.FC<Props> = ({
         totalApproachingDueAmount={totalApproachingDueAmount}
         totalOverdueAmount={totalOverdueAmount}
       />
+
+      {selectedBillForTransportCopy && (
+        <TransportCopyModal
+          bill={selectedBillForTransportCopy}
+          onClose={() => setSelectedBillForTransportCopy(null)}
+        />
+      )}
 
       <AnimatePresence>
         {selectedBillForPrint && (

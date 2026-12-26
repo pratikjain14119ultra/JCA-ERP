@@ -95,7 +95,7 @@ export const BillDetailPayments: React.FC<BillDetailPaymentsProps> = ({ autoSett
                   <span>Subtotal Sale:</span>
                   <span className="font-semibold">{formatCurrency(bill.subtotalSale)}</span>
                 </div>
-                {bill.customerTaxType === 'gst' && (
+                {bill.customerTaxType === 'gst' && bill.billSeries !== 'series_2' && (bill.gstAmountSale || 0) > 0 && (
                   <div className="flex justify-between">
                     <span>GST (18%):</span>
                     <span className="font-semibold">{formatCurrency(bill.gstAmountSale)}</span>
@@ -265,7 +265,7 @@ export const BillDetailPayments: React.FC<BillDetailPaymentsProps> = ({ autoSett
                   <span>Subtotal Cost:</span>
                   <span className="font-semibold">{formatCurrency(bill.subtotalCost)}</span>
                 </div>
-                {bill.manufacturerTaxType === 'gst' && (
+                {bill.manufacturerTaxType === 'gst' && bill.billSeries !== 'series_2' && (bill.gstAmountCost || 0) > 0 && (
                   <div className="flex justify-between">
                     <span>GST (18% Input):</span>
                     <span className="font-semibold">{formatCurrency(bill.gstAmountCost)}</span>

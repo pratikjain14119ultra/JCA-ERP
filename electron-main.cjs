@@ -630,8 +630,15 @@ function performQuitAndInstall() {
 if (autoUpdater) {
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.disableDifferentialDownload = true;
+  autoUpdater.logger = console;
+
+  autoUpdater.on('checking-for-update', () => {
+    console.log('[ElectronMain] autoUpdater: checking-for-update...');
+  });
 
   autoUpdater.on('update-available', (info) => {
+    console.log('[ElectronMain] autoUpdater: update-available ->', info?.version);
     isDownloadInProgress = true;
     isUpdateDownloaded = false;
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -640,18 +647,43 @@ if (autoUpdater) {
     }
   });
 
-  autoUpdater.on('update-not-available', () => {
+  autoUpdater.on('update-not-available', (info) => {
+    console.log('[ElectronMain] autoUpdater: update-not-available ->', info?.version);
     isDownloadInProgress = false;
   });
 
-  autoUpdater.on('download-progress', (progress) => {
+  autoUpdater.on('download-progress', (progressObj) => {
     isDownloadInProgress = true;
+    const total = Number(progressObj?.total || 0);
+    const transferred = Number(progressObj?.transferred || 0);
+    const bytesPerSecond = Number(progressObj?.bytesPerSecond || 0);
+    const rawPercent = progressObj?.percent || (total > 0 ? (transferred / total) * 100 : 0);
+    const percent = Math.max(0, Math.min(100, Math.round(rawPercent)));
+    const transferredMB = Number((transferred / (1024 * 1024)).toFixed(1));
+    const totalMB = Number((total / (1024 * 1024)).toFixed(1));
+    const speedMBs = Number((bytesPerSecond / (1024 * 1024)).toFixed(1));
+
+    const payload = {
+      percent,
+      transferred,
+      total,
+      bytesPerSecond,
+      transferredMB,
+      totalMB,
+      speedMBs,
+    };
+
+    console.log(
+      `[ElectronMain] autoUpdater: download-progress ${percent}% (${transferredMB}/${totalMB} MB @ ${speedMBs} MB/s)`
+    );
+
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('download-progress', progress);
+      mainWindow.webContents.send('download-progress', payload);
     }
   });
 
   autoUpdater.on('update-downloaded', (info) => {
+    console.log('[ElectronMain] autoUpdater: update-downloaded ->', info?.version);
     isDownloadInProgress = false;
     isUpdateDownloaded = true;
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -662,17 +694,22 @@ if (autoUpdater) {
 
   autoUpdater.on('error', (err) => {
     isDownloadInProgress = false;
-    console.error('[ElectronMain] autoUpdater error:', err?.message || err);
-    sendUpdateError(err?.message || 'Unable to check or download software update.');
+    const message = err?.message || String(err || 'Unable to check or download software update.');
+    console.error('[ElectronMain] autoUpdater error:', message);
+    sendUpdateError(message);
   });
 
   // Background check 5-10 seconds after startup (7s) and 1-hour interval polling
   setTimeout(() => {
-    autoUpdater.checkForUpdates().catch(() => {});
+    autoUpdater.checkForUpdates().catch((err) => {
+      console.error('[ElectronMain] startup checkForUpdates failed:', err?.message || err);
+    });
   }, 7000);
 
   setInterval(() => {
-    autoUpdater.checkForUpdates().catch(() => {});
+    autoUpdater.checkForUpdates().catch((err) => {
+      console.error('[ElectronMain] interval checkForUpdates failed:', err?.message || err);
+    });
   }, 3600000);
 }
 
