@@ -2125,7 +2125,10 @@ export default function App() {
                   notifyChangesSaved('Changes Saved');
                 }}
                 onRecordMovement={(mov) => {
-                  const newMov: InventoryMovement = { ...mov, id: `mov-${Date.now()}` };
+                  const newMov: InventoryMovement = {
+                    ...mov,
+                    id: `mov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  };
                   setInventoryMovements((prev) => [newMov, ...prev]);
 
                   // Update stock count in item
@@ -2142,6 +2145,88 @@ export default function App() {
                     })
                   );
                   notifyChangesSaved('Changes Saved');
+                }}
+                onConvertStock={(payload) => {
+                  const refNo = payload.linkedBillNumber || `CONV-${Date.now().toString().slice(-5)}`;
+                  const totalLandedValue = payload.totalValueOut + payload.overheadCost;
+                  const outId = `mov-${Date.now()}-out-${Math.random().toString(36).slice(2, 5)}`;
+                  const inId = `mov-${Date.now()}-in-${Math.random().toString(36).slice(2, 5)}`;
+
+                  const sourceItem = inventory.find((i) => i.id === payload.sourceItemId);
+                  const targetName =
+                    payload.createTargetItem?.name ||
+                    inventory.find((i) => i.id === payload.targetItemId)?.name ||
+                    'Target SKU';
+
+                  const outNote = `Converted OUT → ${targetName} | Value ₹${payload.totalValueOut.toFixed(2)}${payload.overheadCost > 0 ? ` + Overhead ₹${payload.overheadCost.toFixed(2)}` : ''}${payload.notes ? ` · ${payload.notes}` : ''}`;
+                  const inNote = `Converted IN ← ${sourceItem?.name || 'Source'} | Yield ${payload.actualYield.toFixed(2)} | Landed ₹${payload.landedCostPerUnit.toFixed(2)}/unit${payload.notes ? ` · ${payload.notes}` : ''}`;
+
+                  setInventory((prev) => {
+                    let next = prev.map((item) => {
+                      if (item.id === payload.sourceItemId) {
+                        return {
+                          ...item,
+                          currentStockBuyUnit: Math.round((item.currentStockBuyUnit - payload.sourceQtyOut) * 1000) / 1000,
+                        };
+                      }
+                      if (item.id === payload.targetItemId) {
+                        const prevQty = Math.max(0, item.currentStockSellUnit || 0);
+                        const prevUnitCost = item.costPricePerSellUnit || 0;
+                        const newQty = prevQty + payload.targetQtyIn;
+                        const weightedUnitCost =
+                          newQty > 0
+                            ? Math.round(((prevQty * prevUnitCost + totalLandedValue) / newQty) * 100) / 100
+                            : payload.landedCostPerUnit;
+                        return {
+                          ...item,
+                          currentStockSellUnit: newQty,
+                          defaultConversionFactor: payload.actualYield,
+                          costPricePerSellUnit: weightedUnitCost,
+                        };
+                      }
+                      return item;
+                    });
+
+                    if (payload.createTargetItem) {
+                      next = [
+                        ...next,
+                        {
+                          ...payload.createTargetItem,
+                          currentStockSellUnit: payload.targetQtyIn,
+                          defaultConversionFactor: payload.actualYield,
+                          costPricePerSellUnit: payload.landedCostPerUnit,
+                        },
+                      ];
+                    }
+
+                    return next;
+                  });
+
+                  setInventoryMovements((prevMovs) => [
+                    {
+                      id: inId,
+                      itemId: payload.targetItemId,
+                      date: payload.date,
+                      type: 'conversion_in',
+                      qtyBuyUnit: 0,
+                      qtySellUnit: payload.targetQtyIn,
+                      referenceNo: refNo,
+                      notes: inNote,
+                    },
+                    {
+                      id: outId,
+                      itemId: payload.sourceItemId,
+                      date: payload.date,
+                      type: 'conversion_out',
+                      qtyBuyUnit: -payload.sourceQtyOut,
+                      qtySellUnit: 0,
+                      referenceNo: refNo,
+                      notes: outNote,
+                    },
+                    ...prevMovs,
+                  ]);
+
+                  notifyChangesSaved('Stock conversion posted — yield & landed cost updated.');
                 }}
               />
             )}
@@ -2274,6 +2359,7 @@ export default function App() {
                 onAddCustomerPayment={handleAddCustomerPayment}
                 onAddManufacturerPayment={handleAddManufacturerPayment}
                 onAddExpense={handleAddExpense}
+                onAddParty={handleAddParty}
                 isNonGstUnlocked={isNonGstUnlocked}
               />
             )}

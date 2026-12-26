@@ -213,6 +213,7 @@ export interface InventoryItem {
   openingStockDate?: string;
   initialStockBuyQty?: number;
   costPricePerBuyUnit?: number;
+  costPricePerSellUnit?: number;
   notes?: string;
 }
 
@@ -235,7 +236,7 @@ export interface InventoryMovement {
   id: string;
   itemId: string;
   date: string;
-  type: 'purchase' | 'sale' | 'adjustment';
+  type: 'purchase' | 'sale' | 'adjustment' | 'conversion_out' | 'conversion_in';
   qtyBuyUnit: number;
   qtySellUnit: number;
   referenceNo: string;

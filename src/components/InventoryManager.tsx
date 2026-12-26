@@ -49,11 +49,28 @@ import {
 import { InventoryItem, InventoryMovement, CatalogProduct, UnitType, Bill } from '../types';
 import { formatCurrency, formatNumber } from '../utils/formatters';
 
+export interface ConvertStockPayload {
+  sourceItemId: string;
+  sourceQtyOut: number;
+  sourceCostPerUnit: number;
+  totalValueOut: number;
+  overheadCost: number;
+  targetItemId: string;
+  createTargetItem?: InventoryItem;
+  targetQtyIn: number;
+  actualYield: number;
+  landedCostPerUnit: number;
+  date: string;
+  linkedBillNumber?: string;
+  notes?: string;
+}
+
 interface InventoryManagerProps {
   inventory: InventoryItem[];
   movements: InventoryMovement[];
   onAddOrUpdateItem: (item: InventoryItem) => void;
   onRecordMovement: (movement: Omit<InventoryMovement, 'id'>) => void;
+  onConvertStock?: (payload: ConvertStockPayload) => void;
   catalogProducts?: CatalogProduct[];
   onAddOrUpdateCatalogProduct?: (product: CatalogProduct) => void;
   onDeleteCatalogProduct?: (id: string) => void;
@@ -1272,6 +1289,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
   movements,
   onAddOrUpdateItem,
   onRecordMovement,
+  onConvertStock,
   catalogProducts = [],
   onAddOrUpdateCatalogProduct,
   onDeleteCatalogProduct,
@@ -1306,6 +1324,158 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
   const [openingCostRate, setOpeningCostRate] = useState('130');
   const [openingDate, setOpeningDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [openingNotes, setOpeningNotes] = useState('Old stock accumulated from previous batch / season');
+
+  // Convert / Repack Stock Modal State (Option B)
+  const [isConvertModalOpen, setIsConvertModalOpen] = useState(false);
+  const [convSourceId, setConvSourceId] = useState('');
+  const [convSourceQty, setConvSourceQty] = useState('');
+  const [convSourceCost, setConvSourceCost] = useState('');
+  const [convTargetMode, setConvTargetMode] = useState<'existing' | 'new'>('new');
+  const [convTargetId, setConvTargetId] = useState('');
+  const [convNewTargetName, setConvNewTargetName] = useState('');
+  const [convNewTargetCategory, setConvNewTargetCategory] = useState('Finished Goods');
+  const [convNewTargetUnit, setConvNewTargetUnit] = useState<UnitType>('pcs');
+  const [convTargetQty, setConvTargetQty] = useState('');
+  const [convOverheadCost, setConvOverheadCost] = useState('0');
+  const [convDate, setConvDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [convLinkedBillNo, setConvLinkedBillNo] = useState('');
+  const [convNotes, setConvNotes] = useState('');
+
+  const openConvertModal = (presetSource?: InventoryItem) => {
+    const src = presetSource || inventory[0];
+    setConvSourceId(src?.id || '');
+    setConvSourceQty(src && src.currentStockBuyUnit > 0 ? String(src.currentStockBuyUnit) : '');
+    setConvSourceCost(src?.costPricePerBuyUnit ? String(src.costPricePerBuyUnit) : '');
+    setConvTargetMode(inventory.length > 1 ? 'existing' : 'new');
+    const altTarget = inventory.find((i) => i.id !== src?.id);
+    setConvTargetId(altTarget?.id || '');
+    setConvNewTargetName('');
+    setConvNewTargetCategory('Finished Goods');
+    setConvNewTargetUnit('pcs');
+    setConvTargetQty('');
+    setConvOverheadCost('0');
+    setConvDate(new Date().toISOString().slice(0, 10));
+    setConvLinkedBillNo('');
+    setConvNotes('');
+    setIsConvertModalOpen(true);
+  };
+
+  const convSourceItem = inventory.find((i) => i.id === convSourceId) || null;
+  const convSourceQtyNum = Math.max(0, parseFloat(convSourceQty) || 0);
+  const convSourceCostNum = Math.max(0, parseFloat(convSourceCost) || 0);
+  const convOverheadNum = Math.max(0, parseFloat(convOverheadCost) || 0);
+  const convTargetQtyNum = Math.max(0, parseFloat(convTargetQty) || 0);
+  const convTotalValueOut = Math.round(convSourceQtyNum * convSourceCostNum * 100) / 100;
+  const convTotalLandedValue = Math.round((convTotalValueOut + convOverheadNum) * 100) / 100;
+  const convActualYield = convSourceQtyNum > 0 && convTargetQtyNum > 0 ? convTargetQtyNum / convSourceQtyNum : 0;
+  const convLandedCostPerUnit = convTargetQtyNum > 0 ? convTotalLandedValue / convTargetQtyNum : 0;
+
+  const purchaseBillsForLink = useMemo(
+    () =>
+      bills
+        .filter((b) => (b.totalCostAmount || 0) > 0)
+        .sort((a, b) => (b.date || '').localeCompare(a.date || '')),
+    [bills]
+  );
+
+  const handlePostStockConversion = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!convSourceItem || convSourceQtyNum <= 0 || convTargetQtyNum <= 0) return;
+
+    const refNo = convLinkedBillNo.trim() || `CONV-${Date.now().toString().slice(-5)}`;
+    const targetYield = convActualYield > 0 ? Number(convActualYield.toFixed(4)) : 1;
+    const landedUnitCost = Math.round(convLandedCostPerUnit * 100) / 100;
+
+    let targetId = convTargetId;
+    let newTargetObj: InventoryItem | undefined;
+
+    if (convTargetMode === 'new' || !targetId) {
+      const cleanName = convNewTargetName.trim();
+      if (!cleanName) return;
+      targetId = `inv_conv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      newTargetObj = {
+        id: targetId,
+        name: cleanName,
+        category: convNewTargetCategory.trim() || 'Finished Goods',
+        defaultBuyUnit: convSourceItem.defaultBuyUnit || 'kg',
+        defaultSellUnit: convNewTargetUnit,
+        defaultConversionFactor: targetYield,
+        currentStockBuyUnit: 0,
+        currentStockSellUnit: 0,
+        minAlertThreshold: 100,
+        costPricePerBuyUnit: convSourceCostNum > 0 ? convSourceCostNum : undefined,
+        costPricePerSellUnit: landedUnitCost,
+        notes: `Converted from ${convSourceItem.name} (${refNo})`,
+      };
+    }
+
+    const payload: ConvertStockPayload = {
+      sourceItemId: convSourceItem.id,
+      sourceQtyOut: convSourceQtyNum,
+      sourceCostPerUnit: convSourceCostNum,
+      totalValueOut: convTotalValueOut,
+      overheadCost: convOverheadNum,
+      targetItemId: targetId,
+      createTargetItem: newTargetObj,
+      targetQtyIn: convTargetQtyNum,
+      actualYield: targetYield,
+      landedCostPerUnit: landedUnitCost,
+      date: convDate,
+      linkedBillNumber: convLinkedBillNo.trim() || undefined,
+      notes: convNotes.trim() || undefined,
+    };
+
+    if (onConvertStock) {
+      onConvertStock(payload);
+    } else {
+      // Safe fallback if parent omits atomic handler
+      const targetExisting = inventory.find((i) => i.id === targetId);
+      const outNote = `Converted OUT → ${newTargetObj?.name || targetExisting?.name || 'Target SKU'} | Value ₹${convTotalValueOut.toFixed(2)}${convNotes.trim() ? ` · ${convNotes.trim()}` : ''}`;
+      const inNote = `Converted IN ← ${convSourceItem.name} | Yield ${targetYield.toFixed(2)} ${convNewTargetUnit.toUpperCase()}/${(convSourceItem.defaultBuyUnit || 'kg').toUpperCase()} | Landed ₹${landedUnitCost.toFixed(2)}/unit${convNotes.trim() ? ` · ${convNotes.trim()}` : ''}`;
+
+      if (newTargetObj) {
+        onAddOrUpdateItem({
+          ...newTargetObj,
+          currentStockBuyUnit: 0,
+          currentStockSellUnit: convTargetQtyNum,
+          costPricePerSellUnit: landedUnitCost,
+        });
+      } else if (targetExisting) {
+        const prevQty = Math.max(0, targetExisting.currentStockSellUnit || 0);
+        const prevUnitCost = targetExisting.costPricePerSellUnit || 0;
+        const newQty = prevQty + convTargetQtyNum;
+        const weightedUnitCost =
+          newQty > 0 ? Math.round(((prevQty * prevUnitCost + convTotalLandedValue) / newQty) * 100) / 100 : landedUnitCost;
+        onAddOrUpdateItem({
+          ...targetExisting,
+          defaultConversionFactor: targetYield,
+          costPricePerSellUnit: weightedUnitCost,
+        });
+      }
+
+      onRecordMovement({
+        itemId: convSourceItem.id,
+        date: convDate,
+        type: 'conversion_out',
+        qtyBuyUnit: -convSourceQtyNum,
+        qtySellUnit: 0,
+        referenceNo: refNo,
+        notes: outNote,
+      });
+
+      onRecordMovement({
+        itemId: targetId,
+        date: convDate,
+        type: 'conversion_in',
+        qtyBuyUnit: 0,
+        qtySellUnit: convTargetQtyNum,
+        referenceNo: refNo,
+        notes: inNote,
+      });
+    }
+
+    setIsConvertModalOpen(false);
+  };
 
   const handleSaveOpeningStock = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1664,6 +1834,14 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
             <span>PO Generator</span>
           </button>
           <button
+            onClick={() => openConvertModal()}
+            className="px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl shadow-md flex items-center gap-1.5 transition-all cursor-pointer"
+            title="Convert bulk raw material stock into sellable unit stock with exact yield & landed cost"
+          >
+            <Layers className="w-4 h-4" />
+            <span>Convert / Repack Stock</span>
+          </button>
+          <button
             onClick={() => setIsAdjustmentOpen(true)}
             className="px-3.5 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-xl border border-slate-700 flex items-center gap-2 transition-all cursor-pointer"
           >
@@ -1723,12 +1901,31 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
 
               <div className="space-y-0.5">
                 <span className="text-[11px] font-semibold text-slate-400 flex items-center gap-1">
-                  <Hash className="w-3.5 h-3.5 text-cyan-400" /> Quantity (Pcs)
+                  <Hash className="w-3.5 h-3.5 text-cyan-400" /> Quantity ({(item.defaultSellUnit || 'pcs').toUpperCase()})
                 </span>
                 <p className={`text-lg font-extrabold font-mono ${item.currentStockSellUnit < 0 ? 'text-rose-400' : 'text-cyan-400'}`}>
-                  {Math.round(item.currentStockSellUnit).toLocaleString('en-IN')} Pcs
+                  {Math.round(item.currentStockSellUnit).toLocaleString('en-IN')} {item.defaultSellUnit || 'pcs'}
                 </p>
               </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-1 text-[11px]">
+              <div className="text-slate-400 font-mono">
+                {item.costPricePerSellUnit !== undefined && item.costPricePerSellUnit > 0
+                  ? `Landed: ₹${item.costPricePerSellUnit.toFixed(2)}/${item.defaultSellUnit || 'pcs'}`
+                  : item.costPricePerBuyUnit !== undefined && item.costPricePerBuyUnit > 0
+                  ? `Cost: ₹${item.costPricePerBuyUnit.toFixed(2)}/${item.defaultBuyUnit || 'kg'}`
+                  : 'Cost not set'}
+              </div>
+              <button
+                type="button"
+                onClick={() => openConvertModal(item)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-950/70 hover:bg-emerald-900 text-emerald-300 border border-emerald-700/60 rounded-lg font-semibold cursor-pointer transition-colors"
+                title="Convert / repack this stock item"
+              >
+                <Layers className="w-3 h-3" />
+                <span>Convert</span>
+              </button>
             </div>
           </div>
         ))}
@@ -1772,10 +1969,18 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                               ? 'bg-emerald-950 text-emerald-400 border border-emerald-800'
                               : m.type === 'sale'
                               ? 'bg-rose-950 text-rose-400 border border-rose-800'
+                              : m.type === 'conversion_in'
+                              ? 'bg-cyan-950 text-cyan-300 border border-cyan-700'
+                              : m.type === 'conversion_out'
+                              ? 'bg-orange-950 text-orange-300 border border-orange-700'
                               : 'bg-amber-950 text-amber-400 border border-amber-800'
                           }`}
                         >
-                          {m.type}
+                          {m.type === 'conversion_in'
+                            ? 'CONVERT IN'
+                            : m.type === 'conversion_out'
+                            ? 'CONVERT OUT'
+                            : m.type}
                         </span>
                       </td>
                       <td className="p-3 text-right font-bold text-white">{m.qtyBuyUnit} Kg</td>
@@ -2599,6 +2804,308 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                 >
                   <Package className="w-4 h-4 text-slate-950" />
                   <span>Save Opening Stock</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Convert / Repack Stock Modal (Option B) */}
+      {isConvertModalOpen && (
+        <div
+          className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsConvertModalOpen(false);
+          }}
+        >
+          <div className="w-full max-w-2xl rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl overflow-hidden text-slate-100 max-h-[92vh] flex flex-col">
+            <div className="px-5 py-4 bg-slate-950 border-b border-slate-800 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400">
+                  <Layers className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-extrabold text-white">Convert / Repack Stock</h3>
+                  <p className="text-[11px] text-slate-400">
+                    Convert bulk stock into sellable unit stock with exact yield &amp; landed cost
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsConvertModalOpen(false)}
+                className="p-1.5 text-slate-400 hover:text-white rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handlePostStockConversion} className="p-5 overflow-y-auto space-y-4 text-xs">
+              {/* Source Item (OUT) */}
+              <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-orange-400">
+                    1. Source Item (OUT — Bulk / Raw Stock)
+                  </span>
+                  {convSourceItem && (
+                    <span className="text-[11px] font-mono text-slate-400">
+                      Available: <strong className="text-emerald-400">{convSourceItem.currentStockBuyUnit} {convSourceItem.defaultBuyUnit || 'kg'}</strong>
+                    </span>
+                  )}
+                </div>
+
+                <select
+                  required
+                  value={convSourceId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setConvSourceId(id);
+                    const found = inventory.find((i) => i.id === id);
+                    if (found) {
+                      setConvSourceCost(found.costPricePerBuyUnit ? String(found.costPricePerBuyUnit) : '');
+                      if (found.currentStockBuyUnit > 0) setConvSourceQty(String(found.currentStockBuyUnit));
+                    }
+                  }}
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white outline-none focus:border-emerald-500"
+                >
+                  <option value="">-- Select Source Item --</option>
+                  {inventory.map((i) => (
+                    <option key={i.id} value={i.id}>
+                      {i.name} (Avail: {i.currentStockBuyUnit} {i.defaultBuyUnit || 'kg'})
+                    </option>
+                  ))}
+                </select>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Qty to Convert *</label>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0.01"
+                      required
+                      value={convSourceQty}
+                      onChange={(e) => setConvSourceQty(e.target.value)}
+                      placeholder="e.g. 143.44"
+                      className="w-full px-3 py-2 font-mono bg-slate-900 border border-slate-700 rounded-lg text-white outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Cost / Unit (₹)</label>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={convSourceCost}
+                      onChange={(e) => setConvSourceCost(e.target.value)}
+                      placeholder="e.g. 195"
+                      className="w-full px-3 py-2 font-mono bg-slate-900 border border-slate-700 rounded-lg text-white outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Total Value Out</label>
+                    <div className="px-3 py-2 font-mono font-bold bg-slate-900/60 border border-slate-800 rounded-lg text-orange-300">
+                      ₹{convTotalValueOut.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Target Item (IN) */}
+              <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-cyan-400">
+                    2. Target Item (IN — Sellable Unit SKU)
+                  </span>
+                  <div className="flex items-center gap-1 bg-slate-900 p-0.5 rounded-lg border border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => setConvTargetMode('existing')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                        convTargetMode === 'existing' ? 'bg-cyan-600 text-white' : 'text-slate-400'
+                      }`}
+                    >
+                      Existing Item
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConvTargetMode('new')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                        convTargetMode === 'new' ? 'bg-cyan-600 text-white' : 'text-slate-400'
+                      }`}
+                    >
+                      + New SKU
+                    </button>
+                  </div>
+                </div>
+
+                {convTargetMode === 'existing' ? (
+                  <select
+                    required
+                    value={convTargetId}
+                    onChange={(e) => setConvTargetId(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white outline-none focus:border-cyan-500"
+                  >
+                    <option value="">-- Select Target SKU --</option>
+                    {inventory
+                      .filter((i) => i.id !== convSourceId)
+                      .map((i) => (
+                        <option key={i.id} value={i.id}>
+                          {i.name} (Avail: {Math.round(i.currentStockSellUnit)} {i.defaultSellUnit || 'pcs'})
+                        </option>
+                      ))}
+                  </select>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] text-slate-400 mb-1">Target SKU Name *</label>
+                      <input
+                        type="text"
+                        required
+                        value={convNewTargetName}
+                        onChange={(e) => setConvNewTargetName(e.target.value)}
+                        placeholder="e.g. PLASTICS BAG - 11 X 15 X 210G (PCS)"
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white outline-none focus:border-cyan-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Category</label>
+                      <input
+                        type="text"
+                        value={convNewTargetCategory}
+                        onChange={(e) => setConvNewTargetCategory(e.target.value)}
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white outline-none focus:border-cyan-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Sell Unit</label>
+                      <select
+                        value={convNewTargetUnit}
+                        onChange={(e) => setConvNewTargetUnit(e.target.value as UnitType)}
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white outline-none focus:border-cyan-500"
+                      >
+                        <option value="pcs">PCS</option>
+                        <option value="kg">KG</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Actual Output Qty *</label>
+                    <input
+                      type="number"
+                      step="any"
+                      min="1"
+                      required
+                      value={convTargetQty}
+                      onChange={(e) => setConvTargetQty(e.target.value)}
+                      placeholder="e.g. 13200"
+                      className="w-full px-3 py-2 font-mono bg-slate-900 border border-slate-700 rounded-lg text-white outline-none focus:border-cyan-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Packing / Overhead Cost (₹, optional)</label>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={convOverheadCost}
+                      onChange={(e) => setConvOverheadCost(e.target.value)}
+                      placeholder="0"
+                      className="w-full px-3 py-2 font-mono bg-slate-900 border border-slate-700 rounded-lg text-white outline-none focus:border-cyan-500"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Live Yield & Landed Cost Metrics */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-xl bg-emerald-950/50 border border-emerald-700/50">
+                <div>
+                  <span className="block text-[10px] uppercase tracking-wider text-emerald-300/80 font-bold">
+                    Actual Yield
+                  </span>
+                  <span className="text-base font-extrabold font-mono text-emerald-300">
+                    {convActualYield > 0 ? convActualYield.toFixed(2) : '0.00'}{' '}
+                    <span className="text-[11px] font-semibold">
+                      {(convNewTargetUnit || 'pcs').toUpperCase()}/{(convSourceItem?.defaultBuyUnit || 'kg').toUpperCase()}
+                    </span>
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] uppercase tracking-wider text-emerald-300/80 font-bold">
+                    Total Landed Value
+                  </span>
+                  <span className="text-base font-extrabold font-mono text-white">
+                    ₹{convTotalLandedValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] uppercase tracking-wider text-emerald-300/80 font-bold">
+                    Exact Landed Cost / Unit
+                  </span>
+                  <span className="text-base font-extrabold font-mono text-cyan-300">
+                    ₹{convLandedCostPerUnit.toFixed(2)} / {(convNewTargetUnit || 'pcs').toUpperCase()}
+                  </span>
+                </div>
+              </div>
+
+              {/* Journal Metadata */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Conversion Date</label>
+                  <input
+                    type="date"
+                    value={convDate}
+                    onChange={(e) => setConvDate(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white font-mono outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Link Purchase Bill # (Optional)</label>
+                  <select
+                    value={convLinkedBillNo}
+                    onChange={(e) => setConvLinkedBillNo(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white outline-none focus:border-emerald-500"
+                  >
+                    <option value="">-- Optional --</option>
+                    {purchaseBillsForLink.map((b) => (
+                      <option key={b.id} value={b.billNumber}>
+                        #{b.billNumber} · {b.manufacturerName} ({formatCurrency(b.totalCostAmount)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Journal Notes</label>
+                <input
+                  type="text"
+                  value={convNotes}
+                  onChange={(e) => setConvNotes(e.target.value)}
+                  placeholder="Optional batch / wastage / packing notes"
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setIsConvertModalOpen(false)}
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={!convSourceItem || convSourceQtyNum <= 0 || convTargetQtyNum <= 0}
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold rounded-xl shadow-md cursor-pointer disabled:opacity-40 flex items-center gap-1.5"
+                >
+                  <Layers className="w-4 h-4" />
+                  <span>Post Stock Conversion</span>
                 </button>
               </div>
             </form>

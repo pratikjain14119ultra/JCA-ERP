@@ -27,6 +27,7 @@ import {
   getStoredGeminiApiKey,
   isValidGstin,
   normalizePartyName,
+  saveGeminiApiKey,
 } from '../utils/billExtractorEngine';
 import { notifyChangesSaved } from './ChangesSavedToast';
 import {
@@ -52,6 +53,9 @@ import {
   UserPlus,
   Layers,
   KeyRound,
+  Eye,
+  EyeOff,
+  ExternalLink,
 } from 'lucide-react';
 
 export interface SmartInvoiceImporterProps {
@@ -264,7 +268,41 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
   const queueRef = useRef<DocumentQueueItem[]>(queue);
   queueRef.current = queue;
 
-  const hasStoredGeminiKey = Boolean(getStoredGeminiApiKey());
+  const [showApiKeyModal, setShowApiKeyModal] = useState<boolean>(false);
+  const [apiKeyDraft, setApiKeyDraft] = useState<string>(() => getStoredGeminiApiKey());
+  const [showApiKeyText, setShowApiKeyText] = useState<boolean>(false);
+  const [hasStoredGeminiKey, setHasStoredGeminiKey] = useState<boolean>(() => Boolean(getStoredGeminiApiKey()));
+
+  const openApiKeyModal = () => {
+    setApiKeyDraft(getStoredGeminiApiKey());
+    setShowApiKeyText(false);
+    setShowApiKeyModal(true);
+  };
+
+  const handleSaveApiKey = () => {
+    const trimmed = apiKeyDraft.trim();
+    saveGeminiApiKey(trimmed);
+    const hasKey = Boolean(trimmed);
+    setHasStoredGeminiKey(hasKey);
+    setShowApiKeyModal(false);
+    if (hasKey) {
+      setOcrKeyMissing(false);
+      setOcrError('');
+      notifyChangesSaved('Gemini API key saved — AI OCR Ready.');
+      if (activeItem) {
+        handleRescanActive();
+      }
+    } else {
+      notifyChangesSaved('Gemini API key cleared.');
+    }
+  };
+
+  const handleClearApiKey = () => {
+    saveGeminiApiKey('');
+    setApiKeyDraft('');
+    setHasStoredGeminiKey(false);
+    notifyChangesSaved('Gemini API key cleared.');
+  };
 
   const allParties = useMemo(
     () => [...existingParties, ...sessionAddedParties],
@@ -1456,20 +1494,18 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {onOpenSettings && (
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
-                  hasStoredGeminiKey
-                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
-                    : 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
-                }`}
-              >
-                <KeyRound className="w-3.5 h-3.5" />
-                <span>{hasStoredGeminiKey ? 'AI OCR Ready' : 'Set OCR Key'}</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={openApiKeyModal}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                hasStoredGeminiKey
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                  : 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
+              }`}
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>{hasStoredGeminiKey ? '✓ AI OCR Ready' : 'Set OCR Key'}</span>
+            </button>
 
             <input
               ref={fileInputRef}
@@ -1751,15 +1787,13 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                       <KeyRound className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                       <span>{MISSING_OCR_KEY_MESSAGE}</span>
                     </div>
-                    {onOpenSettings && (
-                      <button
-                        type="button"
-                        onClick={onOpenSettings}
-                        className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white font-semibold rounded-lg shrink-0 cursor-pointer transition-colors"
-                      >
-                        Open Settings
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={openApiKeyModal}
+                      className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white font-semibold rounded-lg shrink-0 cursor-pointer transition-colors"
+                    >
+                      Open Settings
+                    </button>
                   </div>
                 )}
 
@@ -2624,6 +2658,103 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
           </div>
         )}
       </div>
+
+      {/* Inline High-Z-Index Gemini API Key Modal */}
+      {showApiKeyModal && (
+        <div
+          className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/65 backdrop-blur-xs p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowApiKeyModal(false);
+          }}
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden text-slate-900">
+            <div className="px-5 py-4 bg-[#1E2929] text-white flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <KeyRound className="w-4 h-4 text-[#C87D4B]" />
+                <div>
+                  <h3 className="text-sm font-semibold">AI OCR Engine (Gemini API Key)</h3>
+                  <p className="text-[11px] text-slate-300">
+                    Stored locally on this device (`jainam_gemini_api_key`)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowApiKeyModal(false)}
+                className="p-1 text-slate-300 hover:text-white rounded-lg cursor-pointer"
+                aria-label="Close API key modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Gemini API Key
+                </label>
+                <div className="relative">
+                  <input
+                    type={showApiKeyText ? 'text' : 'password'}
+                    value={apiKeyDraft}
+                    onChange={(e) => setApiKeyDraft(e.target.value)}
+                    placeholder="AIzaSy..."
+                    autoFocus
+                    className="w-full pl-3 pr-10 py-2.5 text-xs font-mono bg-slate-50 focus:bg-white border border-slate-300 focus:border-[#243333] rounded-lg outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowApiKeyText((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    title={showApiKeyText ? 'Hide key' : 'Show key'}
+                  >
+                    {showApiKeyText ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500">
+                  <span>Used directly for PDF/image invoice scanning.</span>
+                  <a
+                    href="https://aistudio.google.com/apikey"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-medium text-[#C87D4B] hover:underline"
+                  >
+                    <span>Get API Key</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={handleClearApiKey}
+                  disabled={!apiKeyDraft && !hasStoredGeminiKey}
+                  className="px-3 py-2 text-xs font-medium text-rose-700 hover:bg-rose-50 border border-rose-200 rounded-lg cursor-pointer disabled:opacity-40"
+                >
+                  Clear Key
+                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowApiKeyModal(false)}
+                    className="px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveApiKey}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-[#243333] hover:bg-[#1A2626] rounded-lg cursor-pointer"
+                  >
+                    Save Key
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

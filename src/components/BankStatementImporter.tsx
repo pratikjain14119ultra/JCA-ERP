@@ -25,6 +25,8 @@ import {
   CheckCheck,
   FileSpreadsheet,
   SlidersHorizontal,
+  UserPlus,
+  X,
 } from 'lucide-react';
 
 export const BANK_RULES_STORAGE_KEY = 'jainam_bank_rules';
@@ -87,7 +89,21 @@ interface BankStatementImporterProps {
   onAddCustomerPayment: (billId: string, payment: Omit<CustomerPayment, 'id'>) => void;
   onAddManufacturerPayment?: (billId: string, payment: Omit<ManufacturerPayment, 'id'>) => void;
   onAddExpense?: (expense: Expense) => void;
+  onAddParty?: (party: Party) => void;
   isNonGstUnlocked?: boolean;
+}
+
+function extractBankDetailsFromNarration(narration: string): {
+  accountNumber: string;
+  ifscCode: string;
+} {
+  const raw = String(narration || '').toUpperCase();
+  const ifscMatch = raw.match(/\b([A-Z]{4}0[A-Z0-9]{6})\b/);
+  const acctMatch = raw.match(/\b(\d{9,18})\b/);
+  return {
+    accountNumber: acctMatch ? acctMatch[1] : '',
+    ifscCode: ifscMatch ? ifscMatch[1] : '',
+  };
 }
 
 function normalizeBankDate(raw: any): string {
@@ -272,8 +288,41 @@ export const BankStatementImporter: React.FC<BankStatementImporterProps> = ({
   onAddCustomerPayment,
   onAddManufacturerPayment,
   onAddExpense,
+  onAddParty,
   isNonGstUnlocked = false,
 }) => {
+  const [sessionAddedParties, setSessionAddedParties] = useState<Party[]>([]);
+  const allParties = useMemo(() => {
+    const map = new Map<string, Party>();
+    parties.forEach((p) => map.set(p.id, p));
+    sessionAddedParties.forEach((p) => map.set(p.id, p));
+    return Array.from(map.values());
+  }, [parties, sessionAddedParties]);
+
+  // Inline On-the-Spot Party / Expense Account Creation Modal State
+  const [createPartyTx, setCreatePartyTx] = useState<EnrichedBankTxn | null>(null);
+  const [newPartyName, setNewPartyName] = useState<string>('');
+  const [newPartyType, setNewPartyType] = useState<'manufacturer' | 'customer' | 'expense'>('manufacturer');
+  const [newPartyExpenseCat, setNewPartyExpenseCat] = useState<string>('Miscellaneous Expense');
+  const [newPartyBankAcct, setNewPartyBankAcct] = useState<string>('');
+  const [newPartyIfsc, setNewPartyIfsc] = useState<string>('');
+  const [newPartyPhone, setNewPartyPhone] = useState<string>('');
+  const [newPartyGstin, setNewPartyGstin] = useState<string>('');
+  const [newPartySeries, setNewPartySeries] = useState<'gst' | 'non_gst'>('gst');
+
+  const openCreatePartyModal = (tx: EnrichedBankTxn) => {
+    const sig = extractNarrationSignature(tx.description);
+    const detected = extractBankDetailsFromNarration(tx.description);
+    setCreatePartyTx(tx);
+    setNewPartyName(sig.displayPattern && !sig.displayPattern.includes('@') ? sig.displayPattern : '');
+    setNewPartyType(tx.type === 'credit' ? 'customer' : 'manufacturer');
+    setNewPartyExpenseCat('Miscellaneous Expense');
+    setNewPartyBankAcct(detected.accountNumber);
+    setNewPartyIfsc(detected.ifscCode);
+    setNewPartyPhone('');
+    setNewPartyGstin('');
+    setNewPartySeries(tx.ledgerSeries || 'gst');
+  };
   const [transactions, setTransactions] = useState<EnrichedBankTxn[]>([]);
   const [learnedRules, setLearnedRules] = useState<LearnedBankRule[]>(() => loadLearnedRules());
   const [postedKeys, setPostedKeys] = useState<Set<string>>(() => loadPostedKeys());
@@ -680,6 +729,11 @@ export const BankStatementImporter: React.FC<BankStatementImporterProps> = ({
     const targetTx = transactions.find((t) => t.id === txId);
     if (!targetTx) return;
 
+    if (value === '__create_new__') {
+      openCreatePartyModal(targetTx);
+      return;
+    }
+
     if (value.startsWith('expense:')) {
       const cat = value.replace('expense:', '');
       learnRuleFromTransaction(targetTx, undefined, 'expense', cat, 'gst');
@@ -704,7 +758,7 @@ export const BankStatementImporter: React.FC<BankStatementImporterProps> = ({
       return;
     }
 
-    const party = parties.find((p) => p.id === value);
+    const party = allParties.find((p) => p.id === value);
     if (!party) return;
 
     const preferredSeries: 'gst' | 'non_gst' = party.taxPreference === 'non_gst' ? 'non_gst' : 'gst';
@@ -738,6 +792,99 @@ export const BankStatementImporter: React.FC<BankStatementImporterProps> = ({
         return t;
       })
     );
+  };
+
+  const handleConfirmCreateParty = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!createPartyTx) return;
+
+    const sig = extractNarrationSignature(createPartyTx.description);
+
+    if (newPartyType === 'expense') {
+      const cat = newPartyExpenseCat || 'Miscellaneous Expense';
+      learnRuleFromTransaction(createPartyTx, undefined, 'expense', cat, newPartySeries);
+      setTransactions((prev) =>
+        prev.map((t) =>
+          t.id === createPartyTx.id ||
+          (t.status === 'pending' &&
+            !t.matchedPartyId &&
+            sig.pattern.length >= 4 &&
+            t.description.toLowerCase().includes(sig.pattern))
+            ? {
+                ...t,
+                targetType: 'expense',
+                matchedPartyId: undefined,
+                matchedPartyName: undefined,
+                expenseCategory: cat,
+                fifoAllocations: [],
+                ledgerSeries: newPartySeries,
+                isLearnedMatch: true,
+                matchConfidence: 'high',
+                matchReason: `Learned rule (${cat})`,
+                selected: !t.isDuplicate,
+              }
+            : t
+        )
+      );
+      setCreatePartyTx(null);
+      notifyChangesSaved(`Expense rule saved for "${sig.displayPattern || cat}".`);
+      return;
+    }
+
+    const cleanName = newPartyName.trim();
+    if (!cleanName) return;
+
+    const newParty: Party = {
+      id: `party_bank_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: cleanName,
+      type: newPartyType,
+      phone: newPartyPhone.trim(),
+      gstin: newPartyGstin.trim().toUpperCase(),
+      address: '',
+      city: '',
+      bankAccount: newPartyBankAcct.trim() || undefined,
+      ifscCode: newPartyIfsc.trim().toUpperCase() || undefined,
+      preferredPaymentMode: 'bank_transfer',
+      taxPreference: newPartySeries,
+      openingBalance: 0,
+      openingBalanceType: newPartyType === 'customer' ? 'debit' : 'credit',
+    };
+
+    setSessionAddedParties((prev) => [...prev, newParty]);
+    onAddParty?.(newParty);
+    learnRuleFromTransaction(createPartyTx, newParty, newPartyType, undefined, newPartySeries);
+
+    setTransactions((prev) =>
+      prev.map((t) => {
+        if (
+          t.id === createPartyTx.id ||
+          (t.status === 'pending' &&
+            !t.matchedPartyId &&
+            sig.pattern.length >= 4 &&
+            t.description.toLowerCase().includes(sig.pattern))
+        ) {
+          const rowFifo = computeFifoPlan(newParty.id, t.type, t.amount, bills, newPartySeries);
+          return {
+            ...t,
+            targetType: newPartyType,
+            matchedPartyId: newParty.id,
+            matchedPartyName: newParty.name,
+            matchedBillId: rowFifo.allocations[0]?.billId,
+            expenseCategory: undefined,
+            fifoAllocations: rowFifo.allocations,
+            ledgerSeries: newPartySeries,
+            isLearnedMatch: true,
+            matchConfidence: 'high',
+            matchReason: `Created & learned "${sig.displayPattern || cleanName}"`,
+            selected: !t.isDuplicate,
+          };
+        }
+        return t;
+      })
+    );
+
+    setCreatePartyTx(null);
+    notifyChangesSaved(`Created "${cleanName}" & saved bank narration rule.`);
   };
 
   // Post a single transaction using FIFO settlement & 3-series routing
@@ -1253,9 +1400,10 @@ export const BankStatementImporter: React.FC<BankStatementImporterProps> = ({
                             className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333] disabled:bg-slate-50"
                           >
                             <option value="">-- Select Party / Account --</option>
+                            <option value="__create_new__">+ Create New Party / Ledger...</option>
                             <optgroup label="Customers">
-                              {parties
-                                .filter((p) => p.type === 'customer')
+                              {allParties
+                                .filter((p) => p.type === 'customer' || p.type === 'both')
                                 .map((p) => (
                                   <option key={p.id} value={p.id}>
                                     {p.name}
@@ -1263,8 +1411,8 @@ export const BankStatementImporter: React.FC<BankStatementImporterProps> = ({
                                 ))}
                             </optgroup>
                             <optgroup label="Suppliers / Manufacturers">
-                              {parties
-                                .filter((p) => p.type === 'manufacturer')
+                              {allParties
+                                .filter((p) => p.type === 'manufacturer' || p.type === 'both')
                                 .map((p) => (
                                   <option key={p.id} value={p.id}>
                                     {p.name}
@@ -1281,6 +1429,16 @@ export const BankStatementImporter: React.FC<BankStatementImporterProps> = ({
                               </optgroup>
                             )}
                           </select>
+                          {tx.status !== 'posted' && !tx.matchedPartyId && tx.targetType !== 'expense' && (
+                            <button
+                              type="button"
+                              onClick={() => openCreatePartyModal(tx)}
+                              className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-[#C87D4B] hover:text-[#A86234] cursor-pointer"
+                            >
+                              <UserPlus className="w-3 h-3" />
+                              <span>+ Create New Party</span>
+                            </button>
+                          )}
                         </td>
 
                         <td className="py-3 px-3 align-top whitespace-nowrap">
@@ -1324,6 +1482,197 @@ export const BankStatementImporter: React.FC<BankStatementImporterProps> = ({
             </div>
           </div>
         </>
+      )}
+
+      {/* Inline On-the-Spot Party / Expense Account Creation Modal */}
+      {createPartyTx && (
+        <div
+          className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/65 backdrop-blur-xs p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setCreatePartyTx(null);
+          }}
+        >
+          <form
+            onSubmit={handleConfirmCreateParty}
+            className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden text-slate-900"
+          >
+            <div className="px-5 py-4 bg-[#1E2929] text-white flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <UserPlus className="w-4 h-4 text-[#C87D4B]" />
+                <div>
+                  <h3 className="text-sm font-semibold">Create New Party / Account</h3>
+                  <p className="text-[11px] text-slate-300 truncate max-w-[280px]">
+                    Saves rule to jainam_bank_rules automatically
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCreatePartyTx(null)}
+                className="p-1 text-slate-300 hover:text-white rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5 text-xs">
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
+                <span className="font-semibold text-slate-800 block mb-0.5">Bank Narration:</span>
+                <span className="font-mono break-all">{createPartyTx.description}</span>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Account Type</label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'manufacturer', label: 'Vendor' },
+                      { id: 'customer', label: 'Customer' },
+                      { id: 'expense', label: 'Expense' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setNewPartyType(opt.id)}
+                      className={`py-2 rounded-lg font-semibold border cursor-pointer transition-colors ${
+                        newPartyType === opt.id
+                          ? 'bg-[#243333] text-white border-[#243333]'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {newPartyType === 'expense' ? (
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Expense Category</label>
+                  <select
+                    value={newPartyExpenseCat}
+                    onChange={(e) => setNewPartyExpenseCat(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg outline-none focus:border-[#243333]"
+                  >
+                    {STANDARD_EXPENSE_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Party Name *</label>
+                    <input
+                      type="text"
+                      required
+                      value={newPartyName}
+                      onChange={(e) => setNewPartyName(e.target.value)}
+                      placeholder="e.g. Rajendra Industries"
+                      autoFocus
+                      className="w-full px-3 py-2 bg-slate-50 focus:bg-white border border-slate-300 rounded-lg outline-none focus:border-[#243333]"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Bank Account #</label>
+                      <input
+                        type="text"
+                        value={newPartyBankAcct}
+                        onChange={(e) => setNewPartyBankAcct(e.target.value)}
+                        placeholder="Auto-detected if present"
+                        className="w-full px-3 py-2 font-mono bg-slate-50 border border-slate-300 rounded-lg outline-none focus:border-[#243333]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">IFSC Code</label>
+                      <input
+                        type="text"
+                        value={newPartyIfsc}
+                        onChange={(e) => setNewPartyIfsc(e.target.value.toUpperCase())}
+                        placeholder="e.g. HDFC0001234"
+                        className="w-full px-3 py-2 font-mono uppercase bg-slate-50 border border-slate-300 rounded-lg outline-none focus:border-[#243333]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Phone</label>
+                      <input
+                        type="text"
+                        value={newPartyPhone}
+                        onChange={(e) => setNewPartyPhone(e.target.value)}
+                        placeholder="Optional"
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg outline-none focus:border-[#243333]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">GSTIN</label>
+                      <input
+                        type="text"
+                        value={newPartyGstin}
+                        onChange={(e) => setNewPartyGstin(e.target.value.toUpperCase())}
+                        placeholder="Optional"
+                        className="w-full px-3 py-2 font-mono uppercase bg-slate-50 border border-slate-300 rounded-lg outline-none focus:border-[#243333]"
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {isNonGstUnlocked && (
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Ledger Series</label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setNewPartySeries('gst')}
+                      className={`py-1.5 rounded-lg font-medium border cursor-pointer ${
+                        newPartySeries === 'gst'
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                          : 'bg-white text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      Series 1 · GST
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNewPartySeries('non_gst')}
+                      className={`py-1.5 rounded-lg font-medium border cursor-pointer ${
+                        newPartySeries === 'non_gst'
+                          ? 'bg-[#243333] text-white border-[#243333]'
+                          : 'bg-white text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      Series 2 · Vault
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setCreatePartyTx(null)}
+                  className="px-3.5 py-2 text-slate-600 hover:bg-slate-100 border border-slate-200 rounded-lg font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-[#243333] hover:bg-[#1A2626] text-white rounded-lg font-semibold cursor-pointer"
+                >
+                  Create &amp; Map Row
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );
