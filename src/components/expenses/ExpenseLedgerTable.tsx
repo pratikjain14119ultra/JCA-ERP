@@ -1,6 +1,7 @@
 import React from 'react';
 import { Camera, Check, CheckCircle, Edit3, Trash2, X } from 'lucide-react';
 import { formatCurrency, formatDate } from '../../utils/formatters';
+import { getExpenseSeriesId } from '../../utils/seriesNumbering';
 
 export interface ExpenseLedgerTableProps {
   categories: any;
@@ -19,6 +20,7 @@ export interface ExpenseLedgerTableProps {
   isAllFilteredSelected: any;
   isSomeFilteredSelected: any;
   onDeleteExpense: any;
+  onEditExpense?: (exp: any) => void;
   selectedExpenseIds: any;
   setInlineAmount: any;
   setInlineCategory: any;
@@ -27,7 +29,7 @@ export interface ExpenseLedgerTableProps {
   setScanTargetExpense: any;
 }
 
-export const ExpenseLedgerTable: React.FC<ExpenseLedgerTableProps> = ({ categories, editingExpenseId, filteredExpenses, getCategoryIcon, getCategoryLabel, handleCancelInlineEdit, handleSaveInlineEdit, handleStartInlineEdit, handleToggleSelectAll, handleToggleSelectExpense, inlineAmount, inlineCategory, inlineNotes, isAllFilteredSelected, isSomeFilteredSelected, onDeleteExpense, selectedExpenseIds, setInlineAmount, setInlineCategory, setInlineNotes, setIsScanModalOpen, setScanTargetExpense }) => {
+export const ExpenseLedgerTable: React.FC<ExpenseLedgerTableProps> = ({ categories, editingExpenseId, filteredExpenses, getCategoryIcon, getCategoryLabel, handleCancelInlineEdit, handleSaveInlineEdit, handleStartInlineEdit, handleToggleSelectAll, handleToggleSelectExpense, inlineAmount, inlineCategory, inlineNotes, isAllFilteredSelected, isSomeFilteredSelected, onDeleteExpense, onEditExpense, selectedExpenseIds, setInlineAmount, setInlineCategory, setInlineNotes, setIsScanModalOpen, setScanTargetExpense }) => {
   return (
     <>
           <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
@@ -205,8 +207,29 @@ export const ExpenseLedgerTable: React.FC<ExpenseLedgerTableProps> = ({ categori
                               className="w-4 h-4 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500 cursor-pointer accent-indigo-600"
                             />
                           </td>
-                          <td className="py-3 px-4 font-bold text-slate-900">{exp.receiptRef || '-'}</td>
-                          <td className="py-3 px-4">{formatDate(exp.date)}</td>
+                          <td className="py-3 px-4">
+                            <div className="font-bold font-mono text-slate-900 whitespace-nowrap">{exp.receiptRef || '-'}</div>
+                            {exp.vendorInvoiceNumber && (
+                              <div className="text-[10px] text-slate-500 font-mono">Inv: {exp.vendorInvoiceNumber}</div>
+                            )}
+                            {(() => {
+                              const sId = getExpenseSeriesId(exp);
+                              return (
+                                <span
+                                  className={`inline-block mt-0.5 text-[9px] font-black px-1.5 py-0.5 rounded border ${
+                                    sId === 'series_1'
+                                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                      : sId === 'series_2'
+                                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                      : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                  }`}
+                                >
+                                  {sId === 'series_1' ? 'S1 · GST / ITC' : sId === 'series_2' ? 'S2 · No ITC' : 'S3 · Draft'}
+                                </span>
+                              );
+                            })()}
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">{formatDate(exp.date)}</td>
                           <td className="py-3 px-4 font-semibold text-slate-900">{exp.title}</td>
                           <td className="py-3 px-4">
                             <button
@@ -234,13 +257,20 @@ export const ExpenseLedgerTable: React.FC<ExpenseLedgerTableProps> = ({ categori
                             )}
                           </td>
                           <td className="py-3 px-4">
-                            {exp.isGstDeductible ? (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
-                                <CheckCircle className="w-3 h-3 text-emerald-600" />
-                                <span>₹{exp.gstAmount?.toFixed(2)} ({exp.gstRate}%)</span>
-                              </span>
+                            {exp.isGstDeductible && (exp.gstRate || 0) > 0 ? (
+                              <div className="space-y-0.5">
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200 whitespace-nowrap tabular-nums">
+                                  <CheckCircle className="w-3 h-3 text-emerald-600" />
+                                  <span>{formatCurrency(exp.gstAmount || 0)} ({exp.gstRate}%)</span>
+                                </span>
+                                <div className="text-[9px] text-slate-500 font-semibold">
+                                  {exp.taxSupplyType === 'inter_state' ? 'IGST · ITC' : 'CGST+SGST · ITC'}
+                                </div>
+                              </div>
                             ) : (
-                              <span className="text-[10px] text-slate-400">Non-GST</span>
+                              <span className="text-[10px] font-semibold text-amber-800 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200 whitespace-nowrap">
+                                No ITC / Non-GST
+                              </span>
                             )}
                           </td>
                           <td className="py-3 px-4 font-extrabold text-slate-900">
@@ -280,9 +310,9 @@ export const ExpenseLedgerTable: React.FC<ExpenseLedgerTableProps> = ({ categori
                               </button>
                               <button
                                 type="button"
-                                onClick={() => handleStartInlineEdit(exp)}
+                                onClick={() => (onEditExpense ? onEditExpense(exp) : handleStartInlineEdit(exp))}
                                 className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors cursor-pointer"
-                                title="Inline Edit Amount or Category"
+                                title="Edit Voucher (Series, GST %, Amount)"
                               >
                                 <Edit3 className="w-4 h-4" />
                               </button>

@@ -267,6 +267,228 @@ export function checkSeriesDuplicate(
   });
 }
 
+// =====================================================================
+// PURCHASE & EXPENSE 3-SERIES NUMBERING (Mirrors Sales Series System)
+// =====================================================================
+export const PURCHASE_SERIES_STORE_KEY = 'jainam_purchase_series_counters_v1';
+export const PURCHASE_SERIES_UPDATED_EVENT = 'jainam-purchase-series-updated';
+
+export const PURCHASE_SERIES_META: Record<
+  BillSeriesId,
+  { shortLabel: string; label: string; docLabel: string; defaultPrefix: string; description: string; itcLabel: string }
+> = {
+  series_1: {
+    shortLabel: 'Series 1 (GST Purchase)',
+    label: 'Series 1 · With GST',
+    docLabel: 'GST Purchase #',
+    defaultPrefix: 'PUR-2627-',
+    description: 'ITC Eligible · Flows into GSTR-2B / 3B reconciliation',
+    itcLabel: 'ITC Eligible',
+  },
+  series_2: {
+    shortLabel: 'Series 2 (Non-GST / Cash)',
+    label: 'Series 2 · Without GST',
+    docLabel: 'Non-GST / Cash #',
+    defaultPrefix: 'PUR-NGST-',
+    description: 'No ITC / Non-GST Purchase (Cash Memo)',
+    itcLabel: 'No ITC / Non-GST',
+  },
+  series_3: {
+    shortLabel: 'Series 3 (Default / Draft)',
+    label: 'Series 3 · Default / Draft',
+    docLabel: 'Purchase Doc #',
+    defaultPrefix: 'PUR-DOC-',
+    description: 'Manual GST toggle (0% default)',
+    itcLabel: 'Draft / Manual',
+  },
+};
+
+const DEFAULT_PURCHASE_STORE: SeriesStore = {
+  series_1: { prefix: 'PUR-2627-', lastUsed: '', nextSeq: 1, padLength: 3 },
+  series_2: { prefix: 'PUR-NGST-', lastUsed: '', nextSeq: 1, padLength: 3 },
+  series_3: { prefix: 'PUR-DOC-', lastUsed: '', nextSeq: 1, padLength: 3 },
+};
+
+export function loadPurchaseSeriesStore(): SeriesStore {
+  if (typeof window === 'undefined') return { ...DEFAULT_PURCHASE_STORE };
+  try {
+    const raw = localStorage.getItem(PURCHASE_SERIES_STORE_KEY);
+    if (!raw) return { ...DEFAULT_PURCHASE_STORE };
+    const parsed = JSON.parse(raw);
+    return {
+      series_1: { ...DEFAULT_PURCHASE_STORE.series_1, ...(parsed?.series_1 || {}) },
+      series_2: { ...DEFAULT_PURCHASE_STORE.series_2, ...(parsed?.series_2 || {}) },
+      series_3: { ...DEFAULT_PURCHASE_STORE.series_3, ...(parsed?.series_3 || {}) },
+    };
+  } catch {
+    return { ...DEFAULT_PURCHASE_STORE };
+  }
+}
+
+export function savePurchaseSeriesStore(store: SeriesStore): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(PURCHASE_SERIES_STORE_KEY, JSON.stringify(store));
+    window.dispatchEvent(new CustomEvent(PURCHASE_SERIES_UPDATED_EVENT, { detail: store }));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+/** Classify any Bill's purchase / manufacturer costing side into Series 1, Series 2, or Series 3. */
+export function getPurchaseSeriesId(bill: Partial<Bill>): BillSeriesId {
+  if (bill.purchaseSeries === 'series_1' || bill.purchaseSeries === 'series_2' || bill.purchaseSeries === 'series_3') {
+    return bill.purchaseSeries;
+  }
+  if (bill.purchaseGstEnabled === true || ((bill.purchaseGstRate || 0) > 0 && bill.purchaseGstEnabled !== false)) {
+    return 'series_1';
+  }
+  if (bill.purchaseGstEnabled === false) {
+    return 'series_2';
+  }
+  // Legacy fallback: infer from manufacturerTaxType / gstAmountCost
+  if (bill.manufacturerTaxType === 'gst' || (bill.gstAmountCost || 0) > 0) {
+    return 'series_1';
+  }
+  if (bill.manufacturerTaxType === 'non_gst') {
+    return 'series_2';
+  }
+  return 'series_3';
+}
+
+/** Classify an Expense voucher into Purchase Series 1, Series 2, or Series 3. */
+export function getExpenseSeriesId(exp: {
+  purchaseSeries?: BillSeriesId;
+  isGstDeductible?: boolean;
+  gstRate?: number;
+  gstAmount?: number;
+}): BillSeriesId {
+  if (exp.purchaseSeries === 'series_1' || exp.purchaseSeries === 'series_2' || exp.purchaseSeries === 'series_3') {
+    return exp.purchaseSeries;
+  }
+  if (exp.isGstDeductible && ((exp.gstRate || 0) > 0 || (exp.gstAmount || 0) > 0)) {
+    return 'series_1';
+  }
+  return 'series_2';
+}
+
+/** Update purchase series counter after saving or overriding a purchase/expense doc #. */
+export function recordManualPurchaseSeriesNumber(series: BillSeriesId, docNumber: string): SeriesStore {
+  const store = loadPurchaseSeriesStore();
+  const trimmed = String(docNumber || '').trim();
+  if (!trimmed) return store;
+
+  const parsed = extractPrefixAndSeq(trimmed);
+  if (parsed) {
+    store[series] = {
+      prefix: parsed.prefix || PURCHASE_SERIES_META[series].defaultPrefix,
+      lastUsed: trimmed,
+      nextSeq: parsed.seq + 1,
+      padLength: parsed.padLength,
+      updatedAt: new Date().toISOString(),
+    };
+  } else {
+    store[series] = {
+      ...store[series],
+      lastUsed: trimmed,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  savePurchaseSeriesStore(store);
+  return store;
+}
+
+/** Compute live tracker info for all 3 purchase series from saved bills + expenses. */
+export function getPurchaseSeriesTrackerSnapshot(
+  existingBills: Partial<Bill>[] = [],
+  existingExpenses: Array<{ purchaseSeries?: BillSeriesId; receiptRef?: string; isGstDeductible?: boolean; gstRate?: number; gstAmount?: number; date?: string }> = []
+): Record<BillSeriesId, SeriesTrackerInfo> {
+  const store = loadPurchaseSeriesStore();
+
+  const stats: Record<
+    BillSeriesId,
+    { maxSeq: number; maxPad: number; latestDoc: string; count: number }
+  > = {
+    series_1: { maxSeq: 0, maxPad: store.series_1.padLength || 3, latestDoc: '', count: 0 },
+    series_2: { maxSeq: 0, maxPad: store.series_2.padLength || 3, latestDoc: '', count: 0 },
+    series_3: { maxSeq: 0, maxPad: store.series_3.padLength || 3, latestDoc: '', count: 0 },
+  };
+
+  const ingestDoc = (sId: BillSeriesId, docNum?: string) => {
+    const bucket = stats[sId];
+    bucket.count += 1;
+    const num = String(docNum || '').trim();
+    if (!num) return;
+    const parsed = extractPrefixAndSeq(num);
+    if (parsed && parsed.prefix === (store[sId].prefix || PURCHASE_SERIES_META[sId].defaultPrefix)) {
+      if (parsed.seq >= bucket.maxSeq) {
+        bucket.maxSeq = parsed.seq;
+        bucket.maxPad = Math.max(bucket.maxPad, parsed.padLength);
+        bucket.latestDoc = num;
+      }
+    } else if (!bucket.latestDoc) {
+      bucket.latestDoc = num;
+    }
+  };
+
+  for (const b of existingBills) {
+    if ((b.totalCostAmount || 0) <= 0 && !isPurePurchaseBill(b)) continue;
+    const sId = getPurchaseSeriesId(b);
+    ingestDoc(sId, b.billNumber);
+  }
+
+  for (const e of existingExpenses) {
+    const sId = getExpenseSeriesId(e);
+    ingestDoc(sId, e.receiptRef);
+  }
+
+  const buildEntry = (id: BillSeriesId): SeriesTrackerInfo => {
+    const cfg = store[id];
+    const st = stats[id];
+    const effectiveNextSeq = Math.max(cfg.nextSeq || 1, st.maxSeq + 1);
+    const effectivePad = Math.max(cfg.padLength || 3, st.maxPad || 3);
+    const effectivePrefix = cfg.prefix || PURCHASE_SERIES_META[id].defaultPrefix;
+    const lastUsed = cfg.lastUsed || st.latestDoc || '—';
+
+    return {
+      id,
+      shortLabel: PURCHASE_SERIES_META[id].shortLabel,
+      label: PURCHASE_SERIES_META[id].label,
+      docLabel: PURCHASE_SERIES_META[id].docLabel,
+      description: PURCHASE_SERIES_META[id].description,
+      prefix: effectivePrefix,
+      lastUsed,
+      nextSeq: effectiveNextSeq,
+      padLength: effectivePad,
+      nextAuto: formatSeqNumber(effectivePrefix, effectiveNextSeq, effectivePad),
+      billCount: st.count,
+    };
+  };
+
+  return {
+    series_1: buildEntry('series_1'),
+    series_2: buildEntry('series_2'),
+    series_3: buildEntry('series_3'),
+  };
+}
+
+/** Check if a purchase serial already exists inside the same purchase series. */
+export function checkPurchaseSeriesDuplicate(
+  series: BillSeriesId,
+  docNumber: string,
+  existingBills: Partial<Bill>[] = [],
+  excludeBillId?: string
+): boolean {
+  const normalized = String(docNumber || '').trim().toLowerCase();
+  if (!normalized) return false;
+  return existingBills.some((b) => {
+    if (excludeBillId && b.id === excludeBillId) return false;
+    if (!isPurePurchaseBill(b)) return false;
+    if (getPurchaseSeriesId(b) !== series) return false;
+    return String(b.billNumber || '').trim().toLowerCase() === normalized;
+  });
+}
+
 /** Get today's date in ISO YYYY-MM-DD (local timezone). */
 export function getTodayIsoDate(): string {
   const d = new Date();

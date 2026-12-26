@@ -1,10 +1,16 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
-import { Bill, Party, InventoryItem, Expense } from '../types';
+import { Bill, Party, InventoryItem, Expense, SalePurchaseLink } from '../types';
 import { ActiveSeriesTracker } from './bills/ActiveSeriesTracker';
 import { JainamErpLogo } from './JainamErpLogo';
 import { exportBillsToExcel, exportFullAppStateToCSV } from '../utils/excelParser';
 import { CURRENT_APP_VERSION } from '../utils/VersionManager';
+import {
+  downloadFullErpBackupJson,
+  validateBackupJsonText,
+  applyValidatedFullBackupAtomically,
+  type FullErpBackupPayload,
+} from '../utils/fullBackupRestore';
 import {
   getAutoBackupConfig,
   saveAutoBackupConfig,
@@ -61,12 +67,14 @@ interface Props {
   parties: Party[];
   inventory?: InventoryItem[];
   expenses?: Expense[];
+  salePurchaseLinks?: SalePurchaseLink[];
   startingBillSeq: number;
   billPrefix: string;
   goLiveDate?: string;
   onUpdateBillSequence: (prefix: string, nextSeq: number) => void;
   onUpdateGoLiveDate?: (dateIso: string) => void;
   onRestoreBackup: (restoredBills: Bill[], restoredParties: Party[]) => void;
+  onFullBackupRestored?: (payload: FullErpBackupPayload) => void;
   onOpenDataRecovery?: () => void;
   onResetAllData?: () => void;
   onClose: () => void;
@@ -77,12 +85,14 @@ export const BackupSettingsModal: React.FC<Props> = ({
   parties,
   inventory = [],
   expenses = [],
+  salePurchaseLinks = [],
   startingBillSeq,
   billPrefix,
   goLiveDate,
   onUpdateBillSequence,
   onUpdateGoLiveDate,
   onRestoreBackup,
+  onFullBackupRestored,
   onOpenDataRecovery,
   onResetAllData,
   onClose,
@@ -100,6 +110,7 @@ export const BackupSettingsModal: React.FC<Props> = ({
   const [showGeminiKey, setShowGeminiKey] = useState(false);
   const [geminiKeySaved, setGeminiKeySaved] = useState<'saved' | 'cleared' | null>(null);
   const [restoreLog, setRestoreLog] = useState<string | null>(null);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
 
   const handleSaveGeminiKey = (e: React.FormEvent) => {
     e.preventDefault();
@@ -443,29 +454,19 @@ export const BackupSettingsModal: React.FC<Props> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onClose]);
 
-  // Download Backup JSON
+  // Download Full Backup JSON (all tables including salePurchaseLinks, settings, auditTrail, printLogs)
   const handleDownloadJsonBackup = () => {
-    localStorage.setItem('jainam_last_manual_backup_timestamp', new Date().toISOString());
-    const backupData = {
-      version: '1.0',
-      exportDate: new Date().toISOString(),
-      appName: 'Jainam ERP by JCA Services',
-      startingBillSeq: seqInput,
-      billPrefix: prefixInput,
+    setRestoreError(null);
+    const { filename, payload } = downloadFullErpBackupJson({
       bills,
       parties,
-    };
-
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(backupData, null, 2));
-    const downloadAnchor = document.createElement('a');
-    downloadAnchor.setAttribute('href', dataStr);
-    downloadAnchor.setAttribute(
-      'download',
-      `Jainam_ERP_Backup_${new Date().toISOString().slice(0, 10)}.json`
+      inventory,
+      expenses,
+      salePurchaseLinks,
+    });
+    setRestoreLog(
+      `Exported Full Backup "${filename}" (Schema v${payload.schemaVersion} · ${payload.exportedAt}): ${payload.bills.length} bills, ${payload.parties.length} parties, ${payload.salePurchaseLinks.length} links.`
     );
-    document.body.appendChild(downloadAnchor);
-    downloadAnchor.click();
-    downloadAnchor.remove();
   };
 
   // Export to Excel
@@ -502,29 +503,63 @@ export const BackupSettingsModal: React.FC<Props> = ({
     );
   };
 
-  // Restore JSON File
+  // Validated Atomic Restore from JSON Backup (aborts cleanly on corrupt/invalid file without wiping data)
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+
+    setRestoreError(null);
+    setRestoreLog(null);
 
     const reader = new FileReader();
     reader.onload = (event) => {
       try {
-        const content = event.target?.result as string;
-        const parsed = JSON.parse(content);
-
-        if (parsed.bills && Array.isArray(parsed.bills)) {
-          onRestoreBackup(parsed.bills, parsed.parties || []);
-          if (parsed.billPrefix && parsed.startingBillSeq) {
-            onUpdateBillSequence(parsed.billPrefix, parsed.startingBillSeq);
-          }
-          setRestoreLog(`Successfully restored ${parsed.bills.length} bills and ${parsed.parties?.length || 0} party records!`);
-        } else {
-          alert('Invalid backup file format.');
+        const content = String(event.target?.result || '');
+        const check = validateBackupJsonText(content);
+        if (!check.valid || !check.payload || !check.summary) {
+          setRestoreError(check.error || 'Invalid or corrupted backup file. Existing data was NOT modified.');
+          return;
         }
-      } catch (err) {
-        alert('Failed to parse backup JSON file.');
+
+        const { summary, payload } = check;
+        const confirmed = window.confirm(
+          `Restore Full Backup (Schema v${summary.schemaVersion})?\n\n` +
+            `Exported: ${summary.exportedAt}\n` +
+            `• Bills: ${summary.billsCount}\n` +
+            `• Parties: ${summary.partiesCount}\n` +
+            `• Items / Inventory: ${summary.itemsCount}\n` +
+            `• Expenses: ${summary.expensesCount}\n` +
+            `• Sale ↔ Purchase Links: ${summary.linksCount}\n\n` +
+            `A pre-restore safety backup of your current data will be created automatically before overwriting.`
+        );
+        if (!confirmed) return;
+
+        const writeRes = applyValidatedFullBackupAtomically(payload, true);
+        if (!writeRes.ok) {
+          setRestoreError(writeRes.error || 'Restore failed. Existing data remains protected.');
+          return;
+        }
+
+        onRestoreBackup(payload.bills, payload.parties);
+        if (onFullBackupRestored) {
+          onFullBackupRestored(payload);
+        }
+        if (payload.settings?.billPrefix && payload.settings?.nextBillSeq) {
+          const parsedSeq = parseInt(payload.settings.nextBillSeq, 10);
+          if (!isNaN(parsedSeq) && parsedSeq >= 1) {
+            onUpdateBillSequence(payload.settings.billPrefix, parsedSeq);
+          }
+        }
+        setRestoreLog(
+          `Restored Schema v${summary.schemaVersion} backup: ${summary.billsCount} bills, ${summary.partiesCount} parties, ${summary.itemsCount} items, ${summary.expensesCount} expenses, ${summary.linksCount} Sale↔Purchase links.`
+        );
+      } catch (err: any) {
+        setRestoreError(`Restore aborted safely: ${err?.message || 'Unexpected error parsing backup.'}`);
       }
+    };
+    reader.onerror = () => {
+      setRestoreError('Could not read the selected file. Existing data was NOT modified.');
     };
     reader.readAsText(file);
   };
@@ -1557,9 +1592,16 @@ export const BackupSettingsModal: React.FC<Props> = ({
               <input type="file" accept=".json" onChange={handleFileUpload} className="hidden" />
             </label>
 
+            {restoreError && (
+              <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-rose-800 font-bold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{restoreError}</span>
+              </div>
+            )}
+
             {restoreLog && (
               <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-800 font-bold flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4" />
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>{restoreLog}</span>
               </div>
             )}

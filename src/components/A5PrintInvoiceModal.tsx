@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Bill } from '../types';
 import { formatCurrency, formatDate, amountToWordsIndian } from '../utils/formatters';
+import { getEffectiveGstBreakdown, computeProfitAndMargin } from '../utils/billingMath';
 import { getCustomerPrintPreference, saveCustomerPrintPreference } from '../utils/printPreferenceManager';
 import { usePrintSettings, getGlobalThermalReceiptMode } from '../hooks/usePrintSettings';
 import { notifyInvoicePrint } from './ChangesSavedToast';
@@ -117,20 +118,27 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [bill, paperSize, paperOrientation, printMode, printTemplate, isThermal, onClose]);
 
-  // Immediate Auto Print on Mount if autoPrint prop is true
+  // Immediate Auto Print on Mount if autoPrint prop is true (ref-guarded against StrictMode double-fire)
+  const autoPrintFiredRef = React.useRef<string | null>(null);
+  const isPrintingRef = React.useRef(false);
+
   useEffect(() => {
-    if (bill && autoPrint) {
+    if (bill && autoPrint && autoPrintFiredRef.current !== bill.id) {
+      autoPrintFiredRef.current = bill.id;
       const timer = setTimeout(() => {
         handlePrint();
       }, 150);
       return () => clearTimeout(timer);
     }
-  }, [bill, autoPrint]);
+  }, [bill?.id, autoPrint]);
 
   if (!bill) return null;
 
   const handlePrint = () => {
-    onRecordPrint?.(paperSize);
+    if (isPrintingRef.current) return;
+    isPrintingRef.current = true;
+    try {
+      onRecordPrint?.(paperSize);
 
     // Dynamic styles based on chosen template
     let templatePrintCss = '';
@@ -226,16 +234,25 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     `;
     document.head.appendChild(style);
 
-    window.print();
-    notifyInvoicePrint(bill.billNumber, `Sent to printer (${paperSize} ${paperOrientation} • ${printTemplate.toUpperCase()})`);
+      window.print();
+      notifyInvoicePrint(bill.billNumber, `Sent to printer (${paperSize} ${paperOrientation} • ${printTemplate.toUpperCase()})`);
+    } finally {
+      setTimeout(() => {
+        isPrintingRef.current = false;
+      }, 1000);
+    }
   };
 
   const isA4 = paperSize === 'A4';
   const isLandscape = paperOrientation === 'landscape';
-  const isNonGst =
-    bill.billSeries === 'series_2' ||
-    (bill.billSeries !== 'series_1' &&
-      (bill.customerTaxType === 'non_gst' || (bill as any).billType === 'non_gst' || bill.isNonGstVault === true));
+  const effectiveGst = getEffectiveGstBreakdown(bill);
+  const effectiveProfit = computeProfitAndMargin(bill);
+  const isNonGst = !effectiveGst.gstEnabled;
+  const hasBankInfo = Boolean(
+    (bankDetails.bankName || '').trim() ||
+    (bankDetails.accountNumber || '').trim() ||
+    (bankDetails.ifscCode || '').trim()
+  );
 
   // Paper Dimensions for Preview Container
   const sheetWidth = isThermal ? '80mm' : isA4 ? (isLandscape ? '297mm' : '210mm') : (isLandscape ? '210mm' : '148mm');
@@ -792,18 +809,37 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                       <>
                         <div className="flex justify-between">
                           <span>Subtotal:</span>
-                          <span className="font-bold">{formatCurrency(bill.subtotalSale)}</span>
+                          <span className="font-bold">{formatCurrency(effectiveGst.subtotalSale)}</span>
                         </div>
-                        <div className="flex justify-between">
-                          <span>GST (18% Output):</span>
-                          <span className="font-bold">{formatCurrency(bill.gstAmountSale)}</span>
-                        </div>
+                        {effectiveGst.taxSupplyType === 'inter_state' ? (
+                          <div className="flex justify-between">
+                            <span>IGST ({effectiveGst.gstRate}%):</span>
+                            <span className="font-bold">{formatCurrency(effectiveGst.igstAmount)}</span>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="flex justify-between">
+                              <span>CGST ({effectiveGst.halfRate}%):</span>
+                              <span className="font-bold">{formatCurrency(effectiveGst.cgstAmount)}</span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span>SGST ({effectiveGst.halfRate}%):</span>
+                              <span className="font-bold">{formatCurrency(effectiveGst.sgstAmount)}</span>
+                            </div>
+                          </>
+                        )}
                       </>
+                    )}
+                    {effectiveGst.roundOff !== 0 && (
+                      <div className="flex justify-between">
+                        <span>Round Off:</span>
+                        <span className="font-bold">{effectiveGst.roundOff > 0 ? '+' : ''}{formatCurrency(effectiveGst.roundOff)}</span>
+                      </div>
                     )}
 
                     <div className="flex justify-between text-[11px] font-black border-t-2 border-b-2 border-slate-900 py-1 my-1">
                       <span>GRAND TOTAL:</span>
-                      <span>{formatCurrency(Math.round(bill.totalSaleAmount))}</span>
+                      <span>{formatCurrency(effectiveGst.totalSaleAmount)}</span>
                     </div>
 
                     <div className="flex justify-between text-[8px] font-bold">
@@ -1011,9 +1047,11 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                       </div>
 
                       <div className="grid grid-cols-3 gap-1 pt-1 border-t border-purple-300 text-center font-black text-xs">
-                        <div className="bg-indigo-50 p-1 rounded text-indigo-900">Sale: {formatCurrency(bill.totalSaleAmount)}</div>
-                        <div className="bg-purple-100 p-1 rounded text-purple-950">Cost: {formatCurrency(bill.totalCostAmount)}</div>
-                        <div className="bg-emerald-100 p-1 rounded text-emerald-950">Net Profit: {formatCurrency(bill.netProfit)} ({bill.profitMarginPercent}%)</div>
+                        <div className="bg-indigo-50 p-1 rounded text-indigo-900">Sale (Pre-GST): {formatCurrency(effectiveProfit.taxableSale)}</div>
+                        <div className="bg-purple-100 p-1 rounded text-purple-950">Cost (Pre-GST): {formatCurrency(effectiveProfit.taxableCost)}</div>
+                        <div className={`p-1 rounded ${effectiveProfit.netProfit < 0 ? 'bg-rose-100 text-rose-900' : 'bg-emerald-100 text-emerald-950'}`}>
+                          Net Profit: {formatCurrency(effectiveProfit.netProfit)} ({effectiveProfit.profitMarginPercent}%)
+                        </div>
                       </div>
                     </div>
                   )}
@@ -1062,7 +1100,11 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
                     <div className="text-right">
                       <span className="inline-block px-2 py-0.5 text-[10px] font-extrabold uppercase border border-slate-800 rounded-xs bg-slate-50">
-                        {printMode === 'customer' ? 'TAX INVOICE' : 'FILE COPY (WITH COST)'}
+                        {printMode === 'internal'
+                          ? 'FILE COPY (WITH COST)'
+                          : effectiveGst.gstEnabled
+                          ? 'TAX INVOICE'
+                          : 'ESTIMATE'}
                       </span>
                       <div className="mt-1 font-bold text-xs text-slate-900">
                         Ref/No: {formatRefNo(bill.masterRefNo || bill.billNumber)}
@@ -1179,33 +1221,39 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                         <li>Subject to Valsad Jurisdiction only.</li>
                       </ol>
 
-                      {/* Bank Details Box (Controlled by Print Settings) */}
-                      {includeBankDetails && (
+                      {/* Bank Details Box — hidden when bank fields are empty or on ESTIMATE copies */}
+                      {includeBankDetails && effectiveGst.gstEnabled && hasBankInfo && (
                         <div className="border border-slate-300 bg-slate-50 p-2 rounded-xs text-[8.5px] space-y-0.5 text-slate-800 mt-1">
                           <div className="font-extrabold text-slate-900 flex items-center gap-1 border-b border-slate-200 pb-0.5 uppercase">
                             <Landmark className="w-2.5 h-2.5 text-indigo-700" />
                             <span>Bank Account Details</span>
                           </div>
                           <div className="grid grid-cols-2 gap-x-2 pt-0.5">
-                            <div>
-                              <span className="text-slate-500 font-bold">Bank: </span>
-                              <span className="font-semibold">{bankDetails.bankName}</span>
-                            </div>
-                            <div>
-                              <span className="text-slate-500 font-bold">IFSC: </span>
-                              <span className="font-semibold">{bankDetails.ifscCode}</span>
-                            </div>
-                            <div className="col-span-2">
-                              <span className="text-slate-500 font-bold">A/C No: </span>
-                              <span className="font-bold text-slate-950 font-mono">{bankDetails.accountNumber}</span>
-                            </div>
-                            {bankDetails.branchName && (
+                            {bankDetails.bankName?.trim() && (
+                              <div>
+                                <span className="text-slate-500 font-bold">Bank: </span>
+                                <span className="font-semibold">{bankDetails.bankName}</span>
+                              </div>
+                            )}
+                            {bankDetails.ifscCode?.trim() && (
+                              <div>
+                                <span className="text-slate-500 font-bold">IFSC: </span>
+                                <span className="font-semibold">{bankDetails.ifscCode}</span>
+                              </div>
+                            )}
+                            {bankDetails.accountNumber?.trim() && (
+                              <div className="col-span-2">
+                                <span className="text-slate-500 font-bold">A/C No: </span>
+                                <span className="font-bold text-slate-950 font-mono">{bankDetails.accountNumber}</span>
+                              </div>
+                            )}
+                            {bankDetails.branchName?.trim() && (
                               <div className="col-span-2">
                                 <span className="text-slate-500 font-bold">Branch: </span>
                                 <span>{bankDetails.branchName}</span>
                               </div>
                             )}
-                            {bankDetails.upiId && (
+                            {bankDetails.upiId?.trim() && (
                               <div className="col-span-2">
                                 <span className="text-slate-500 font-bold">UPI ID: </span>
                                 <span className="font-semibold text-emerald-800">{bankDetails.upiId}</span>
@@ -1216,32 +1264,41 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                       )}
                     </div>
 
-                    <div className="w-5/12 border border-slate-300 p-2 rounded-xs space-y-1 bg-slate-50">
+                    <div className="w-5/12 border border-slate-300 p-2 rounded-xs space-y-1 bg-slate-50 tabular-nums">
                       <div className="flex justify-between">
                         <span>Subtotal:</span>
-                        <span className="font-bold">{formatCurrency(bill.subtotalSale)}</span>
+                        <span className="font-bold">{formatCurrency(effectiveGst.subtotalSale)}</span>
                       </div>
-                      {bill.gstAmountSale > 0 && (
-                        <>
+                      {effectiveGst.gstEnabled && effectiveGst.gstAmountSale > 0 && (
+                        effectiveGst.taxSupplyType === 'inter_state' ? (
                           <div className="flex justify-between text-slate-700 text-[9px]">
-                            <span>CGST (9.0%):</span>
-                            <span className="font-semibold">{formatCurrency(bill.gstAmountSale / 2)}</span>
+                            <span>IGST ({effectiveGst.gstRate.toFixed(1)}%):</span>
+                            <span className="font-semibold">{formatCurrency(effectiveGst.igstAmount)}</span>
                           </div>
-                          <div className="flex justify-between text-slate-700 text-[9px]">
-                            <span>SGST (9.0%):</span>
-                            <span className="font-semibold">{formatCurrency(bill.gstAmountSale / 2)}</span>
-                          </div>
-                        </>
+                        ) : (
+                          <>
+                            <div className="flex justify-between text-slate-700 text-[9px]">
+                              <span>CGST ({effectiveGst.halfRate.toFixed(1)}%):</span>
+                              <span className="font-semibold">{formatCurrency(effectiveGst.cgstAmount)}</span>
+                            </div>
+                            <div className="flex justify-between text-slate-700 text-[9px]">
+                              <span>SGST ({effectiveGst.halfRate.toFixed(1)}%):</span>
+                              <span className="font-semibold">{formatCurrency(effectiveGst.sgstAmount)}</span>
+                            </div>
+                          </>
+                        )
                       )}
-                      {bill.stereoDyeSale && bill.stereoDyeSale > 0 ? (
+                      {effectiveGst.roundOff !== 0 && (
                         <div className="flex justify-between text-slate-700 text-[9px]">
-                          <span>Cylinder/Stereo:</span>
-                          <span className="font-semibold">{formatCurrency(bill.stereoDyeSale)}</span>
+                          <span>Round Off:</span>
+                          <span className="font-semibold">
+                            {effectiveGst.roundOff > 0 ? '+' : ''}{formatCurrency(effectiveGst.roundOff)}
+                          </span>
                         </div>
-                      ) : null}
+                      )}
                       <div className="flex justify-between text-xs font-black border-t-2 border-slate-900 pt-1 text-slate-900">
                         <span>Grand Total:</span>
-                        <span>{formatCurrency(bill.totalSaleAmount)}</span>
+                        <span>{formatCurrency(effectiveGst.totalSaleAmount)}</span>
                       </div>
                     </div>
                   </div>

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Building2, CheckCircle, CheckCircle2, Download, History, MessageSquare, Plus, QrCode } from 'lucide-react';
 import { formatCurrency, formatDate } from '../../utils/formatters';
+import { computeProfitAndMargin, getEffectiveGstBreakdown, getEffectivePurchaseGstBreakdown } from '../../utils/billingMath';
 import { generatePaymentReceiptPdf } from '../../utils/pdfGenerator';
 import { type PaymentMode } from '../../types';
 
@@ -37,6 +38,9 @@ export interface BillDetailPaymentsProps {
 }
 
 export const BillDetailPayments: React.FC<BillDetailPaymentsProps> = ({ autoSettleMfg, bill, combinedPaymentsList, custAmount, custMode, custRef, handleCustSubmit, handleMfgSubmit, isDirectQr, mfgAmount, mfgMode, mfgRef, parties, paymentHistoryFilter, setAutoSettleMfg, setCustAmount, setCustMode, setCustRef, setMfgAmount, setMfgMode, setMfgRef, setPaymentHistoryFilter, setPaymentWaPhone, setShowCustPaymentForm, setShowMfgPaymentForm, setShowPaymentLinkModal, setShowWaModal, showCustPaymentForm, showMfgPaymentForm }) => {
+  const effectiveGst = getEffectiveGstBreakdown(bill);
+  const effectivePurchaseGst = getEffectivePurchaseGstBreakdown(bill);
+  const effectiveProfit = computeProfitAndMargin(bill);
   return (
     <>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -93,12 +97,33 @@ export const BillDetailPayments: React.FC<BillDetailPaymentsProps> = ({ autoSett
               <div className="space-y-1.5 text-xs text-slate-600">
                 <div className="flex justify-between">
                   <span>Subtotal Sale:</span>
-                  <span className="font-semibold">{formatCurrency(bill.subtotalSale)}</span>
+                  <span className="font-semibold tabular-nums">{formatCurrency(effectiveGst.subtotalSale)}</span>
                 </div>
-                {bill.customerTaxType === 'gst' && bill.billSeries !== 'series_2' && (bill.gstAmountSale || 0) > 0 && (
+                {effectiveGst.gstEnabled && effectiveGst.gstAmountSale > 0 && (
+                  effectiveGst.taxSupplyType === 'inter_state' ? (
+                    <div className="flex justify-between">
+                      <span>IGST ({effectiveGst.gstRate}%):</span>
+                      <span className="font-semibold tabular-nums">{formatCurrency(effectiveGst.igstAmount)}</span>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex justify-between">
+                        <span>CGST ({effectiveGst.halfRate}%):</span>
+                        <span className="font-semibold tabular-nums">{formatCurrency(effectiveGst.cgstAmount)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>SGST ({effectiveGst.halfRate}%):</span>
+                        <span className="font-semibold tabular-nums">{formatCurrency(effectiveGst.sgstAmount)}</span>
+                      </div>
+                    </>
+                  )
+                )}
+                {effectiveGst.roundOff !== 0 && (
                   <div className="flex justify-between">
-                    <span>GST (18%):</span>
-                    <span className="font-semibold">{formatCurrency(bill.gstAmountSale)}</span>
+                    <span>Round Off:</span>
+                    <span className="font-semibold tabular-nums">
+                      {effectiveGst.roundOff > 0 ? '+' : ''}{formatCurrency(effectiveGst.roundOff)}
+                    </span>
                   </div>
                 )}
                 <div className="flex justify-between text-sm font-bold text-slate-900 pt-1 border-t border-slate-100">
@@ -262,18 +287,36 @@ export const BillDetailPayments: React.FC<BillDetailPaymentsProps> = ({ autoSett
 
               <div className="space-y-1.5 text-xs text-slate-600">
                 <div className="flex justify-between">
-                  <span>Subtotal Cost:</span>
-                  <span className="font-semibold">{formatCurrency(bill.subtotalCost)}</span>
+                  <span>Subtotal Cost (Pre-GST):</span>
+                  <span className="font-semibold tabular-nums">{formatCurrency(effectivePurchaseGst.subtotalCost)}</span>
                 </div>
-                {bill.manufacturerTaxType === 'gst' && bill.billSeries !== 'series_2' && (bill.gstAmountCost || 0) > 0 && (
-                  <div className="flex justify-between">
-                    <span>GST (18% Input):</span>
-                    <span className="font-semibold">{formatCurrency(bill.gstAmountCost)}</span>
+                {effectivePurchaseGst.gstEnabled && effectivePurchaseGst.gstAmountCost > 0 ? (
+                  effectivePurchaseGst.taxSupplyType === 'inter_state' ? (
+                    <div className="flex justify-between text-emerald-800">
+                      <span>Input IGST ({effectivePurchaseGst.gstRate}% · ITC):</span>
+                      <span className="font-semibold tabular-nums">{formatCurrency(effectivePurchaseGst.igstAmount)}</span>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex justify-between text-emerald-800">
+                        <span>Input CGST ({effectivePurchaseGst.halfRate}% · ITC):</span>
+                        <span className="font-semibold tabular-nums">{formatCurrency(effectivePurchaseGst.cgstAmount)}</span>
+                      </div>
+                      <div className="flex justify-between text-emerald-800">
+                        <span>Input SGST ({effectivePurchaseGst.halfRate}% · ITC):</span>
+                        <span className="font-semibold tabular-nums">{formatCurrency(effectivePurchaseGst.sgstAmount)}</span>
+                      </div>
+                    </>
+                  )
+                ) : (
+                  <div className="flex justify-between text-amber-800 text-[11px]">
+                    <span>Tax Status:</span>
+                    <span className="font-bold">No ITC / Non-GST Purchase</span>
                   </div>
                 )}
                 <div className="flex justify-between text-sm font-bold text-slate-900 pt-1 border-t border-slate-100">
                   <span>Total Cost Billed:</span>
-                  <span>{formatCurrency(bill.totalCostAmount)}</span>
+                  <span className="tabular-nums">{formatCurrency(bill.totalCostAmount)}</span>
                 </div>
                 <div className="flex justify-between text-xs font-semibold text-emerald-700">
                   <span>Total Paid to Mfg:</span>
@@ -473,7 +516,9 @@ export const BillDetailPayments: React.FC<BillDetailPaymentsProps> = ({ autoSett
                 </div>
                 <div className="text-right">
                   <div className="text-[10px] text-indigo-700 font-semibold">Net Billed Profit</div>
-                  <div className="text-xs font-bold text-indigo-900">{formatCurrency(bill.netProfit || 0)}</div>
+                  <div className={`text-xs font-bold tabular-nums whitespace-nowrap ${effectiveProfit.netProfit < 0 ? 'text-rose-700' : 'text-emerald-800'}`}>
+                    {formatCurrency(effectiveProfit.netProfit)}
+                  </div>
                 </div>
               </div>
             </div>

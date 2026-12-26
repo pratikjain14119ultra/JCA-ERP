@@ -17,6 +17,13 @@ import { Bill, Expense, ExpenseCategory, PaymentMode, FixedDeposit, Party, Custo
 import { BankReconciliationReport } from './BankReconciliationReport';
 import { DocumentCameraModal } from './DocumentCameraModal';
 import { formatCurrency, formatDate } from '../utils/formatters';
+import { getEffectiveGstBreakdown, getEffectivePurchaseGstBreakdown, round2, type TaxSupplyType } from '../utils/billingMath';
+import {
+  type BillSeriesId,
+  getPurchaseSeriesTrackerSnapshot,
+  getExpenseSeriesId,
+  recordManualPurchaseSeriesNumber,
+} from '../utils/seriesNumbering';
 import { generateExpenseReportPdf } from '../utils/pdfGenerator';
 import {
   Calculator,
@@ -802,14 +809,15 @@ export const MonthlyProfitTrendSection: React.FC<MonthlyProfitTrendProps> = ({ b
     const monthMap = new Map(monthsList.map((m) => [m.key, m]));
 
     bills.forEach((b) => {
-      if (!b.date) return;
+      if (!b.date || b.isHistorical) return;
       const d = new Date(b.date);
       if (isNaN(d.getTime())) return;
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
       const item = monthMap.get(key);
       if (item) {
-        item.sales += b.totalSaleAmount || 0;
-        item.cogs += b.totalCostAmount || 0;
+        // Strictly pre-GST values so GST / ITC never distorts Trading P&L
+        item.sales += b.subtotalSale || 0;
+        item.cogs += b.subtotalCost || 0;
         item.billCount += 1;
       }
     });
@@ -1889,9 +1897,98 @@ export const ExpenseAndCaHub: React.FC<Props> = ({
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('bank_transfer');
   const [recipientName, setRecipientName] = useState('');
   const [isGstDeductible, setIsGstDeductible] = useState(false);
-  const [gstRate, setGstRate] = useState<number>(18);
+  const [gstRate, setGstRate] = useState<number>(0);
+  const [purchaseSeries, setPurchaseSeries] = useState<BillSeriesId>('series_2');
+  const [purchaseTaxSupplyType, setPurchaseTaxSupplyType] = useState<TaxSupplyType>('intra_state');
+  const [vendorInvoiceNumber, setVendorInvoiceNumber] = useState('');
+  const [editingExpenseIdModal, setEditingExpenseIdModal] = useState<string | null>(null);
+  const lastPositiveExpGstRateRef = React.useRef<number>(18);
   const [notes, setNotes] = useState('');
   const [receiptRef, setReceiptRef] = useState('');
+
+  const purchaseSeriesSnapshot = useMemo(
+    () => getPurchaseSeriesTrackerSnapshot(bills, expenses),
+    [bills, expenses]
+  );
+
+  const handleSelectExpensePurchaseSeries = (nextSeries: BillSeriesId) => {
+    setPurchaseSeries(nextSeries);
+    if (nextSeries === 'series_1') {
+      const rate = lastPositiveExpGstRateRef.current > 0 ? lastPositiveExpGstRateRef.current : 18;
+      setIsGstDeductible(true);
+      setGstRate(rate);
+    } else if (nextSeries === 'series_2') {
+      if (gstRate > 0) lastPositiveExpGstRateRef.current = gstRate;
+      setIsGstDeductible(false);
+      setGstRate(0);
+    } else {
+      // Series 3: Default / Draft — manual GST toggle (0% default)
+      setIsGstDeductible(false);
+      setGstRate(0);
+    }
+    if (!editingExpenseIdModal) {
+      setReceiptRef(purchaseSeriesSnapshot[nextSeries].nextAuto);
+    }
+  };
+
+  const handleToggleExpensePurchaseGst = (enabled: boolean) => {
+    if (enabled) {
+      const rate = lastPositiveExpGstRateRef.current > 0 ? lastPositiveExpGstRateRef.current : 18;
+      setIsGstDeductible(true);
+      setGstRate(rate);
+      setPurchaseSeries('series_1');
+      if (!editingExpenseIdModal) {
+        setReceiptRef(purchaseSeriesSnapshot.series_1.nextAuto);
+      }
+    } else {
+      if (gstRate > 0) lastPositiveExpGstRateRef.current = gstRate;
+      setIsGstDeductible(false);
+      setGstRate(0);
+      setPurchaseSeries('series_2');
+      if (!editingExpenseIdModal) {
+        setReceiptRef(purchaseSeriesSnapshot.series_2.nextAuto);
+      }
+    }
+  };
+
+  const handleChangeExpensePurchaseGstRate = (rate: number) => {
+    if (rate <= 0) {
+      handleToggleExpensePurchaseGst(false);
+      return;
+    }
+    lastPositiveExpGstRateRef.current = rate;
+    setGstRate(rate);
+    setIsGstDeductible(true);
+    if (purchaseSeries === 'series_2') {
+      setPurchaseSeries('series_1');
+      if (!editingExpenseIdModal) {
+        setReceiptRef(purchaseSeriesSnapshot.series_1.nextAuto);
+      }
+    }
+  };
+
+  const handleOpenEditExpenseModal = (exp: Expense) => {
+    const sId = getExpenseSeriesId(exp);
+    const hasGst = Boolean(exp.isGstDeductible && sId !== 'series_2' && (exp.gstRate || 0) > 0);
+    setEditingExpenseIdModal(exp.id);
+    setTitle(exp.title || '');
+    setCategory(exp.category || 'other');
+    setAmount(exp.amount || '');
+    setPaymentMode(exp.paymentMode || 'bank_transfer');
+    setRecipientName(exp.recipientName || '');
+    setPurchaseSeries(sId);
+    setIsGstDeductible(hasGst);
+    setGstRate(hasGst ? (exp.gstRate || 18) : 0);
+    if (hasGst && (exp.gstRate || 0) > 0) {
+      lastPositiveExpGstRateRef.current = exp.gstRate || 18;
+    }
+    setPurchaseTaxSupplyType(exp.taxSupplyType === 'inter_state' ? 'inter_state' : 'intra_state');
+    setVendorInvoiceNumber(exp.vendorInvoiceNumber || '');
+    setReceiptRef(exp.receiptRef || '');
+    setNotes(exp.notes || '');
+    setExpenseAttachments(exp.attachments || []);
+    setIsAddExpenseOpen(true);
+  };
 
   // New Fixed Deposit Form State
   const [bankName, setBankName] = useState('');
@@ -1985,26 +2082,57 @@ export const ExpenseAndCaHub: React.FC<Props> = ({
 
     const expTitle = title.trim() || 'General Expense';
     const numAmount = Number(amount) || 0;
-    const calculatedGst = isGstDeductible ? (numAmount * (gstRate / 100)) : 0;
+    const effectiveGstOn = Boolean(isGstDeductible && purchaseSeries !== 'series_2' && gstRate > 0);
+    const effectiveRate = effectiveGstOn ? gstRate : 0;
+    const calculatedGst = effectiveGstOn ? round2((numAmount * effectiveRate) / 100) : 0;
+    const cgstAmount =
+      effectiveGstOn && purchaseTaxSupplyType === 'intra_state' ? round2(calculatedGst / 2) : 0;
+    const sgstAmount =
+      effectiveGstOn && purchaseTaxSupplyType === 'intra_state'
+        ? round2(calculatedGst - cgstAmount)
+        : 0;
+    const igstAmount =
+      effectiveGstOn && purchaseTaxSupplyType === 'inter_state' ? calculatedGst : 0;
 
-    const newExpense: Expense = {
-      id: `exp-${Date.now()}`,
-      date: new Date().toISOString().split('T')[0],
+    const finalRef =
+      receiptRef.trim() || purchaseSeriesSnapshot[purchaseSeries].nextAuto;
+
+    const existingExp = editingExpenseIdModal
+      ? expenses.find((x) => x.id === editingExpenseIdModal)
+      : null;
+
+    const savedExpense: Expense = {
+      id: existingExp ? existingExp.id : `exp-${Date.now()}`,
+      date: existingExp ? existingExp.date : new Date().toISOString().split('T')[0],
       title: expTitle,
       category,
       amount: numAmount,
       paymentMode,
       recipientName: recipientName.trim() || undefined,
-      isGstDeductible,
-      gstRate: isGstDeductible ? gstRate : 0,
+      isGstDeductible: effectiveGstOn,
+      itcEligible: effectiveGstOn,
+      gstRate: effectiveRate,
       gstAmount: calculatedGst,
+      purchaseSeries,
+      taxSupplyType: purchaseTaxSupplyType,
+      cgstAmount,
+      sgstAmount,
+      igstAmount,
+      vendorInvoiceNumber: vendorInvoiceNumber.trim() || undefined,
       notes: notes.trim() || undefined,
-      receiptRef: receiptRef.trim() || `VCH-${Date.now().toString().slice(-4)}`,
+      receiptRef: finalRef,
       attachments: expenseAttachments.length > 0 ? expenseAttachments : undefined,
     };
 
-    onAddExpense(newExpense);
+    if (existingExp && onUpdateExpense) {
+      onUpdateExpense(savedExpense);
+    } else {
+      onAddExpense(savedExpense);
+      recordManualPurchaseSeriesNumber(purchaseSeries, finalRef);
+    }
+
     setIsAddExpenseOpen(false);
+    setEditingExpenseIdModal(null);
 
     // Reset Form
     setTitle('');
@@ -2012,7 +2140,11 @@ export const ExpenseAndCaHub: React.FC<Props> = ({
     setRecipientName('');
     setNotes('');
     setReceiptRef('');
+    setVendorInvoiceNumber('');
     setIsGstDeductible(false);
+    setGstRate(0);
+    setPurchaseSeries('series_2');
+    setPurchaseTaxSupplyType('intra_state');
     setExpenseAttachments([]);
   };
 
@@ -2055,22 +2187,29 @@ export const ExpenseAndCaHub: React.FC<Props> = ({
     setFdNotes('');
   };
 
-  // CA Financial Calculations
-  const gstBills = bills.filter((b) => b.customerTaxType === 'gst');
-  const nonGstBills = bills.filter((b) => b.customerTaxType === 'non_gst');
+  // CA Financial Calculations (exclude historical backfill records from live balances, P&L & GST)
+  const liveBills = useMemo(() => bills.filter((b) => !b.isHistorical), [bills]);
+  const gstBills = liveBills.filter((b) => getEffectiveGstBreakdown(b).gstEnabled);
+  const nonGstBills = liveBills.filter((b) => !getEffectiveGstBreakdown(b).gstEnabled);
 
-  // Sales
-  const grossSalesGst = gstBills.reduce((acc, b) => acc + b.subtotalSale, 0);
-  const grossSalesNonGst = nonGstBills.reduce((acc, b) => acc + b.subtotalSale, 0);
+  // Sales (strictly pre-GST Taxable Value)
+  const grossSalesGst = gstBills.reduce((acc, b) => acc + getEffectiveGstBreakdown(b).subtotalSale, 0);
+  const grossSalesNonGst = nonGstBills.reduce((acc, b) => acc + getEffectiveGstBreakdown(b).subtotalSale, 0);
   const totalGrossTurnover = grossSalesGst + grossSalesNonGst;
 
-  // Purchases (COGS)
-  const grossPurchasesGst = bills.reduce((acc, b) => acc + (b.manufacturerTaxType === 'gst' ? b.subtotalCost : 0), 0);
-  const grossPurchasesNonGst = bills.reduce((acc, b) => acc + (b.manufacturerTaxType === 'non_gst' ? b.subtotalCost : 0), 0);
+  // Purchases (COGS — strictly pre-GST Taxable Value, independent of Sale series!)
+  const grossPurchasesGst = liveBills.reduce((acc, b) => {
+    const p = getEffectivePurchaseGstBreakdown(b);
+    return acc + (p.gstEnabled ? p.subtotalCost : 0);
+  }, 0);
+  const grossPurchasesNonGst = liveBills.reduce((acc, b) => {
+    const p = getEffectivePurchaseGstBreakdown(b);
+    return acc + (!p.gstEnabled ? p.subtotalCost : 0);
+  }, 0);
   const totalCostOfGoodsSold = grossPurchasesGst + grossPurchasesNonGst;
 
-  // Gross Profit
-  const grossProfit = totalGrossTurnover - totalCostOfGoodsSold;
+  // Gross Profit (Pre-GST Sale - Pre-GST Purchase)
+  const grossProfit = round2(totalGrossTurnover - totalCostOfGoodsSold);
 
   // Operating Expenses Breakdown
   const salaryExpenses = expenses.filter((e) => e.category === 'salary').reduce((acc, e) => acc + e.amount, 0);
@@ -2088,18 +2227,24 @@ export const ExpenseAndCaHub: React.FC<Props> = ({
   const netOperatingProfit = grossProfit - totalOperatingExpenses + totalFdInterestIncome;
   const netProfitMarginPercent = totalGrossTurnover > 0 ? (netOperatingProfit / totalGrossTurnover) * 100 : 0;
 
-  // Balance Sheet Metrics
-  const customerReceivables = bills.reduce((acc, b) => acc + b.customerBalanceDue, 0);
-  const manufacturerPayables = bills.reduce((acc, b) => acc + b.manufacturerBalanceDue, 0);
-  const customerPaidCashIn = bills.reduce((acc, b) => acc + b.customerPaidAmount, 0);
-  const mfgPaidCashOut = bills.reduce((acc, b) => acc + b.manufacturerPaidAmount, 0);
-  const netCashBankInHand = Math.max(0, customerPaidCashIn - mfgPaidCashOut - totalOperatingExpenses + 100000); // Base capital + inflows - outflows
+  // Balance Sheet Metrics (Live bills only — historical excluded)
+  const customerReceivables = liveBills.reduce((acc, b) => acc + (b.customerBalanceDue || 0), 0);
+  const manufacturerPayables = liveBills.reduce((acc, b) => acc + (b.manufacturerBalanceDue || 0), 0);
+  const customerPaidCashIn = liveBills.reduce((acc, b) => acc + (b.customerPaidAmount || 0), 0);
+  const mfgPaidCashOut = liveBills.reduce((acc, b) => acc + (b.manufacturerPaidAmount || 0), 0);
+  const netCashBankInHand = Math.max(0, customerPaidCashIn - mfgPaidCashOut - totalOperatingExpenses + 100000);
   const totalAssets = customerReceivables + netCashBankInHand + totalFdPrincipal;
 
-  // All-time GST Calculations (for Balance Sheet)
-  const outputGstCollected = gstBills.reduce((acc, b) => acc + b.gstAmountSale, 0);
-  const inputGstPaidToMfg = bills.reduce((acc, b) => acc + (b.manufacturerTaxType === 'gst' ? b.gstAmountCost : 0), 0);
-  const inputGstFromExpenses = expenses.reduce((acc, e) => acc + (e.gstAmount || 0), 0);
+  // All-time GST Calculations (SSOT, strictly Series 1 Output & ITC-Eligible Input)
+  const outputGstCollected = gstBills.reduce((acc, b) => acc + getEffectiveGstBreakdown(b).gstAmountSale, 0);
+  const inputGstPaidToMfg = liveBills.reduce((acc, b) => {
+    const p = getEffectivePurchaseGstBreakdown(b);
+    return acc + (p.itcEligible ? p.gstAmountCost : 0);
+  }, 0);
+  const inputGstFromExpenses = expenses.reduce(
+    (acc, e) => acc + (e.isGstDeductible && getExpenseSeriesId(e) !== 'series_2' ? (e.gstAmount || 0) : 0),
+    0
+  );
   const totalEligibleItc = inputGstPaidToMfg + inputGstFromExpenses;
   const netGstPayableToGovt = Math.max(0, outputGstCollected - totalEligibleItc);
 
@@ -2122,12 +2267,12 @@ export const ExpenseAndCaHub: React.FC<Props> = ({
     : 'All Time';
 
   const fyBills = useMemo(() => {
-    if (!fyStartDateStr || !fyEndDateStr) return bills;
-    return bills.filter((b) => {
+    if (!fyStartDateStr || !fyEndDateStr) return liveBills;
+    return liveBills.filter((b) => {
       const d = b.date ? b.date.substring(0, 10) : '';
       return d >= fyStartDateStr && d <= fyEndDateStr;
     });
-  }, [bills, fyStartDateStr, fyEndDateStr]);
+  }, [liveBills, fyStartDateStr, fyEndDateStr]);
 
   const fyExpenses = useMemo(() => {
     if (!fyStartDateStr || !fyEndDateStr) return expenses;
@@ -2137,19 +2282,27 @@ export const ExpenseAndCaHub: React.FC<Props> = ({
     });
   }, [expenses, fyStartDateStr, fyEndDateStr]);
 
-  // GSTR-1 Outward Supplies (Sales) for Selected FY
-  const fyGstBills = fyBills.filter((b) => b.customerTaxType === 'gst');
-  const fyNonGstBills = fyBills.filter((b) => b.customerTaxType === 'non_gst');
-  const fyGstr1TaxableSales = fyGstBills.reduce((acc, b) => acc + b.subtotalSale, 0);
-  const fyGstr1OutputGst = fyGstBills.reduce((acc, b) => acc + b.gstAmountSale, 0);
-  const fyGstr1GrossInvoiceValue = fyGstBills.reduce((acc, b) => acc + (b.grandTotalSale || b.subtotalSale + b.gstAmountSale), 0);
+  // GSTR-1 Outward Supplies (Sales) for Selected FY — strictly Series 1 / GST enabled
+  const fyGstBills = fyBills.filter((b) => getEffectiveGstBreakdown(b).gstEnabled);
+  const fyNonGstBills = fyBills.filter((b) => !getEffectiveGstBreakdown(b).gstEnabled);
+  const fyGstr1TaxableSales = fyGstBills.reduce((acc, b) => acc + getEffectiveGstBreakdown(b).subtotalSale, 0);
+  const fyGstr1OutputGst = fyGstBills.reduce((acc, b) => acc + getEffectiveGstBreakdown(b).gstAmountSale, 0);
+  const fyGstr1GrossInvoiceValue = fyGstBills.reduce((acc, b) => acc + getEffectiveGstBreakdown(b).totalSaleAmount, 0);
 
-  // GSTR-3B Inward Supplies & Eligible ITC for Selected FY
-  const fyMfgGstBills = fyBills.filter((b) => b.manufacturerTaxType === 'gst');
-  const fyGstr3bMfgTaxablePurchases = fyMfgGstBills.reduce((acc, b) => acc + b.subtotalCost, 0);
-  const fyGstr3bMfgInputGst = fyMfgGstBills.reduce((acc, b) => acc + b.gstAmountCost, 0);
+  // GSTR-3B Inward Supplies & Eligible ITC for Selected FY — independent Purchase GST
+  const fyMfgGstBills = fyBills.filter((b) => getEffectivePurchaseGstBreakdown(b).itcEligible);
+  const fyGstr3bMfgTaxablePurchases = fyMfgGstBills.reduce(
+    (acc, b) => acc + getEffectivePurchaseGstBreakdown(b).subtotalCost,
+    0
+  );
+  const fyGstr3bMfgInputGst = fyMfgGstBills.reduce(
+    (acc, b) => acc + getEffectivePurchaseGstBreakdown(b).gstAmountCost,
+    0
+  );
 
-  const fyDeductibleExpenses = fyExpenses.filter((e) => e.isGstDeductible);
+  const fyDeductibleExpenses = fyExpenses.filter(
+    (e) => e.isGstDeductible && getExpenseSeriesId(e) !== 'series_2' && (e.gstAmount || 0) > 0
+  );
   const fyGstr3bExpensesTaxable = fyDeductibleExpenses.reduce((acc, e) => acc + e.amount, 0);
   const fyGstr3bExpensesInputGst = fyDeductibleExpenses.reduce((acc, e) => acc + (e.gstAmount || 0), 0);
 
@@ -2180,21 +2333,21 @@ export const ExpenseAndCaHub: React.FC<Props> = ({
       const monthStr = String(m.monthNum).padStart(2, '0');
       const prefix = `${yr}-${monthStr}`;
 
-      const monthGstBills = bills.filter(
-        (b) => b.customerTaxType === 'gst' && b.date && b.date.startsWith(prefix)
+      const monthGstBills = liveBills.filter(
+        (b) => b.date && b.date.startsWith(prefix) && getEffectiveGstBreakdown(b).gstEnabled
       );
-      const monthMfgGstBills = bills.filter(
-        (b) => b.manufacturerTaxType === 'gst' && b.date && b.date.startsWith(prefix)
+      const monthMfgGstBills = liveBills.filter(
+        (b) => b.date && b.date.startsWith(prefix) && getEffectivePurchaseGstBreakdown(b).itcEligible
       );
       const monthExpenses = expenses.filter(
-        (e) => e.isGstDeductible && e.date && e.date.startsWith(prefix)
+        (e) => e.isGstDeductible && getExpenseSeriesId(e) !== 'series_2' && (e.gstAmount || 0) > 0 && e.date && e.date.startsWith(prefix)
       );
 
-      const salesTaxable = monthGstBills.reduce((sum, b) => sum + b.subtotalSale, 0);
-      const outputGst = monthGstBills.reduce((sum, b) => sum + b.gstAmountSale, 0);
+      const salesTaxable = monthGstBills.reduce((sum, b) => sum + getEffectiveGstBreakdown(b).subtotalSale, 0);
+      const outputGst = monthGstBills.reduce((sum, b) => sum + getEffectiveGstBreakdown(b).gstAmountSale, 0);
 
-      const mfgTaxable = monthMfgGstBills.reduce((sum, b) => sum + b.subtotalCost, 0);
-      const mfgInputGst = monthMfgGstBills.reduce((sum, b) => sum + b.gstAmountCost, 0);
+      const mfgTaxable = monthMfgGstBills.reduce((sum, b) => sum + getEffectivePurchaseGstBreakdown(b).subtotalCost, 0);
+      const mfgInputGst = monthMfgGstBills.reduce((sum, b) => sum + getEffectivePurchaseGstBreakdown(b).gstAmountCost, 0);
 
       const expTaxable = monthExpenses.reduce((sum, e) => sum + e.amount, 0);
       const expInputGst = monthExpenses.reduce((sum, e) => sum + (e.gstAmount || 0), 0);
@@ -2219,7 +2372,7 @@ export const ExpenseAndCaHub: React.FC<Props> = ({
         invoiceCount: monthGstBills.length,
       };
     });
-  }, [bills, expenses, selectedFyStartYear, currentFyStartYear]);
+  }, [liveBills, expenses, selectedFyStartYear, currentFyStartYear]);
 
   // Handler to export GST Audit Report as CSV
   const handleExportGstReportCsv = () => {
@@ -3419,6 +3572,7 @@ export const ExpenseAndCaHub: React.FC<Props> = ({
             isAllFilteredSelected={isAllFilteredSelected}
             isSomeFilteredSelected={isSomeFilteredSelected}
             onDeleteExpense={onDeleteExpense}
+            onEditExpense={handleOpenEditExpenseModal}
             selectedExpenseIds={selectedExpenseIds}
             setInlineAmount={setInlineAmount}
             setInlineCategory={setInlineCategory}
@@ -3591,6 +3745,7 @@ export const ExpenseAndCaHub: React.FC<Props> = ({
         bills={bills}
         categories={categories}
         category={category}
+        editingExpenseIdModal={editingExpenseIdModal}
         expenseAttachments={expenseAttachments}
         expenses={expenses}
         getBillMetadataExpenseSuggestions={getBillMetadataExpenseSuggestions}
@@ -3599,7 +3754,13 @@ export const ExpenseAndCaHub: React.FC<Props> = ({
         isAddExpenseOpen={isAddExpenseOpen}
         isGstDeductible={isGstDeductible}
         notes={notes}
+        onChangePurchaseGstRate={handleChangeExpensePurchaseGstRate}
+        onSelectPurchaseSeries={handleSelectExpensePurchaseSeries}
+        onTogglePurchaseGst={handleToggleExpensePurchaseGst}
         paymentMode={paymentMode}
+        purchaseSeries={purchaseSeries}
+        purchaseSeriesSnapshot={purchaseSeriesSnapshot}
+        purchaseTaxSupplyType={purchaseTaxSupplyType}
         receiptRef={receiptRef}
         recipientName={recipientName}
         selectedAutoFillBillId={selectedAutoFillBillId}
@@ -3607,18 +3768,24 @@ export const ExpenseAndCaHub: React.FC<Props> = ({
         setCategory={setCategory}
         setExpenseAttachments={setExpenseAttachments}
         setGstRate={setGstRate}
-        setIsAddExpenseOpen={setIsAddExpenseOpen}
+        setIsAddExpenseOpen={(open: boolean) => {
+          setIsAddExpenseOpen(open);
+          if (!open) setEditingExpenseIdModal(null);
+        }}
         setIsGstDeductible={setIsGstDeductible}
         setIsScanModalOpen={setIsScanModalOpen}
         setNotes={setNotes}
         setPaymentMode={setPaymentMode}
+        setPurchaseTaxSupplyType={setPurchaseTaxSupplyType}
         setReceiptRef={setReceiptRef}
         setRecipientName={setRecipientName}
         setScanTargetExpense={setScanTargetExpense}
         setSelectedAutoFillBillId={setSelectedAutoFillBillId}
         setTitle={setTitle}
+        setVendorInvoiceNumber={setVendorInvoiceNumber}
         setViewingAttachment={setViewingAttachment}
         title={title}
+        vendorInvoiceNumber={vendorInvoiceNumber}
       />
 
       {/* Record Fixed Deposit Modal */}

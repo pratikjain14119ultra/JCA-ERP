@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import confetti from 'canvas-confetti';
 import { Bill, CustomerPayment, ManufacturerPayment, PaymentMode, BillQuickNote, PrintLogEntry, Party, OrderStatus, DocumentAttachment } from '../types';
 import { formatCurrency, formatDate, isOverdue } from '../utils/formatters';
+import { getEffectiveGstBreakdown } from '../utils/billingMath';
 import { generateBillInvoicePdf, shareBillInvoicePdf, generatePaymentReceiptPdf } from '../utils/pdfGenerator';
 import { getCustomerPrintPreference, saveCustomerPrintPreference } from '../utils/printPreferenceManager';
 import { usePrintSettings, getGlobalBankDetails } from '../hooks/usePrintSettings';
@@ -3573,12 +3574,30 @@ _${localStorage.getItem('jainam_company_header_title') || 'Jainam ERP'}_`;
                     <span>Subtotal:</span>
                     <span>{formatCurrency(bill.subtotalSale)}</span>
                   </div>
-                  {bill.billSeries !== 'series_2' && bill.customerTaxType !== 'non_gst' && bill.gstAmountSale > 0 && (
-                    <div className="flex justify-between text-slate-600">
-                      <span>GST (18%):</span>
-                      <span>{formatCurrency(bill.gstAmountSale)}</span>
-                    </div>
-                  )}
+                  {(() => {
+                    const gstInfo = getEffectiveGstBreakdown(bill);
+                    if (!gstInfo.gstEnabled || gstInfo.gstAmountSale <= 0) return null;
+                    if (gstInfo.taxSupplyType === 'inter_state') {
+                      return (
+                        <div className="flex justify-between text-slate-600 tabular-nums">
+                          <span>IGST ({gstInfo.gstRate}%):</span>
+                          <span>{formatCurrency(gstInfo.igstAmount)}</span>
+                        </div>
+                      );
+                    }
+                    return (
+                      <>
+                        <div className="flex justify-between text-slate-600 tabular-nums">
+                          <span>CGST ({gstInfo.halfRate}%):</span>
+                          <span>{formatCurrency(gstInfo.cgstAmount)}</span>
+                        </div>
+                        <div className="flex justify-between text-slate-600 tabular-nums">
+                          <span>SGST ({gstInfo.halfRate}%):</span>
+                          <span>{formatCurrency(gstInfo.sgstAmount)}</span>
+                        </div>
+                      </>
+                    );
+                  })()}
                   <div className="flex justify-between text-sm font-black text-slate-900 pt-1 border-t border-slate-200">
                     <span>Total Amount:</span>
                     <span>{formatCurrency(bill.totalSaleAmount)}</span>

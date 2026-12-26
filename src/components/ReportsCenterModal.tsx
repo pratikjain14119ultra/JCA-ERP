@@ -4,6 +4,18 @@ import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { Bill, Party, CreditDebitNote, Expense } from '../types';
 import { formatCurrency, formatDate, getDaysOverdue, isNonGstVaultBill } from '../utils/formatters';
+import {
+  computeProfitAndMargin,
+  getEffectiveGstBreakdown,
+  getEffectivePurchaseGstBreakdown,
+  round2,
+} from '../utils/billingMath';
+import {
+  BillSeriesId,
+  getBillSeriesId,
+  getExpenseSeriesId,
+  getPurchaseSeriesId,
+} from '../utils/seriesNumbering';
 import { BANK_HISTORY_STORAGE_KEY } from './BankStatementImporter';
 import { notifyChangesSaved } from './ChangesSavedToast';
 import {
@@ -27,7 +39,7 @@ export type ReportTypeId =
   | 'ca_gst_export';
 
 export type DatePreset = 'today' | 'this_month' | 'last_month' | 'current_fy' | 'custom';
-export type ReportSeriesFilter = 'gst' | 'non_gst' | 'master';
+export type ReportSeriesFilter = 'gst' | 'non_gst' | 'series_3' | 'master';
 
 export interface ReportsCenterModalProps {
   isOpen: boolean;
@@ -43,13 +55,13 @@ export interface ReportsCenterModalProps {
 const REPORT_OPTIONS: Array<{ id: ReportTypeId; label: string; subtitle: string }> = [
   {
     id: 'sales_register',
-    label: '1. Sales Register (GST / Vault / Master)',
-    subtitle: 'Customer invoices, taxable subtotal, GST tax split, and payment status',
+    label: '1. Sales Register (S1 GST / S2 No GST / S3 Draft / Master)',
+    subtitle: 'Customer invoices, taxable subtotal, exact CGST/SGST/IGST split, and payment status',
   },
   {
     id: 'purchase_register',
-    label: '2. Purchase Register (GST / Vault / Master)',
-    subtitle: 'Factory & supplier purchase bills, input GST, and manufacturer payables',
+    label: '2. Purchase Register (S1 ITC / S2 No ITC / S3 Draft / Master)',
+    subtitle: 'Factory & supplier purchase bills, vendor invoice #, input GST ITC eligibility, and payables',
   },
   {
     id: 'party_statement',
@@ -58,8 +70,8 @@ const REPORT_OPTIONS: Array<{ id: ReportTypeId; label: string; subtitle: string 
   },
   {
     id: 'dual_costing_profit',
-    label: '4. Order-Wise Dual-Costing & Net Profit Report',
-    subtitle: 'Sale realization vs. factory purchase cost + stereo/dye charges & margin %',
+    label: '4. Order-Wise Dual-Costing & Net Profit Report (Pre-GST)',
+    subtitle: 'Strictly pre-GST sale realization vs. pre-GST factory cost (incl. Stereo Die) & margin %',
   },
   {
     id: 'credit_debit_notes',
@@ -112,6 +124,53 @@ function computeDateRange(preset: DatePreset): { start: string; end: string } {
 
 const isVaultBill = isNonGstVaultBill;
 
+function seriesShortTag(series: BillSeriesId): string {
+  if (series === 'series_1') return 'S1 · GST';
+  if (series === 'series_2') return 'S2 · No GST';
+  return 'S3 · Draft';
+}
+
+function matchesSeriesFilter(series: BillSeriesId, filter: ReportSeriesFilter): boolean {
+  if (filter === 'master') return true;
+  if (filter === 'gst') return series === 'series_1';
+  if (filter === 'non_gst') return series === 'series_2';
+  return series === 'series_3';
+}
+
+function getExpenseGstBreakdown(e: Expense): {
+  series: BillSeriesId;
+  itcEligible: boolean;
+  taxableCost: number;
+  gstAmount: number;
+  cgstAmount: number;
+  sgstAmount: number;
+  igstAmount: number;
+  totalAmount: number;
+} {
+  const series = getExpenseSeriesId(e);
+  const totalAmount = round2(e.amount || 0);
+  const rawGst = round2(e.gstAmount || 0);
+  const isItc =
+    series !== 'series_2' &&
+    Boolean(e.isGstDeductible) &&
+    (e.itcEligible !== false) &&
+    rawGst > 0;
+  const gstAmount = isItc ? rawGst : 0;
+  const taxableCost = round2(Math.max(0, totalAmount - gstAmount));
+  let cgstAmount = 0;
+  let sgstAmount = 0;
+  let igstAmount = 0;
+  if (gstAmount > 0) {
+    if (e.taxSupplyType === 'inter_state') {
+      igstAmount = e.igstAmount && e.igstAmount > 0 ? round2(e.igstAmount) : gstAmount;
+    } else {
+      cgstAmount = e.cgstAmount && e.cgstAmount > 0 ? round2(e.cgstAmount) : round2(gstAmount / 2);
+      sgstAmount = e.sgstAmount && e.sgstAmount > 0 ? round2(e.sgstAmount) : round2(gstAmount - cgstAmount);
+    }
+  }
+  return { series, itcEligible: isItc, taxableCost, gstAmount, cgstAmount, sgstAmount, igstAmount, totalAmount };
+}
+
 export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
   isOpen,
   onClose,
@@ -145,7 +204,7 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
     }
   };
 
-  // Filter bills by date range + ledger series (excluding historical backfill unless toggled)
+  // Filter bills by date range + independent series (Purchase reports use purchaseSeries; Sales reports use billSeries)
   const scopedBills = useMemo(() => {
     const allowHist = includeHistorical && reportType !== 'ca_gst_export';
     return bills.filter((b) => {
@@ -154,23 +213,35 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
       if (startDate && d < startDate) return false;
       if (endDate && d > endDate) return false;
 
-      const vault = isVaultBill(b);
-      if (effectiveSeries === 'gst') return !vault;
-      if (effectiveSeries === 'non_gst') return vault;
-      return true;
+      if (reportType === 'ca_gst_export') {
+        const hasGstSale = getBillSeriesId(b) === 'series_1' && getEffectiveGstBreakdown(b).gstEnabled;
+        const hasGstPurchase =
+          getPurchaseSeriesId(b) === 'series_1' && getEffectivePurchaseGstBreakdown(b).itcEligible;
+        return hasGstSale || hasGstPurchase;
+      }
+
+      if (reportType === 'purchase_register') {
+        return matchesSeriesFilter(getPurchaseSeriesId(b), effectiveSeries);
+      }
+
+      return matchesSeriesFilter(getBillSeriesId(b), effectiveSeries);
     });
   }, [bills, startDate, endDate, effectiveSeries, includeHistorical, reportType]);
 
-  const isNoteVault = (n: CreditDebitNote): boolean => {
-    if (n.isNonGstVault) return true;
+  const getNoteSeriesId = (n: CreditDebitNote): BillSeriesId => {
+    if (n.isNonGstVault) return 'series_2';
     const linked = bills.find(
       (b) =>
         (n.originalBillId && b.id === n.originalBillId) ||
         (n.originalBillNumber && b.billNumber.toLowerCase() === n.originalBillNumber.toLowerCase())
     );
-    if (linked) return isVaultBill(linked);
-    return (n.gstRate || 0) === 0 && (n.gstAmount || 0) === 0 && !n.partyGstin;
+    if (linked) {
+      return n.partyType === 'manufacturer' ? getPurchaseSeriesId(linked) : getBillSeriesId(linked);
+    }
+    return (n.gstRate || 0) === 0 && (n.gstAmount || 0) === 0 && !n.partyGstin ? 'series_2' : 'series_1';
   };
+
+  const isNoteVault = (n: CreditDebitNote): boolean => getNoteSeriesId(n) === 'series_2';
 
   const scopedNotes = useMemo(() => {
     return creditDebitNotes.filter((n) => {
@@ -179,10 +250,7 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
       if (startDate && d < startDate) return false;
       if (endDate && d > endDate) return false;
 
-      const vault = isNoteVault(n);
-      if (effectiveSeries === 'gst') return !vault;
-      if (effectiveSeries === 'non_gst') return vault;
-      return true;
+      return matchesSeriesFilter(getNoteSeriesId(n), effectiveSeries);
     });
   }, [creditDebitNotes, bills, startDate, endDate, effectiveSeries]);
 
@@ -191,9 +259,15 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
       const d = (e.date || '').slice(0, 10);
       if (startDate && d < startDate) return false;
       if (endDate && d > endDate) return false;
+      if (reportType === 'ca_gst_export') {
+        return getExpenseGstBreakdown(e).itcEligible;
+      }
+      if (reportType === 'purchase_register') {
+        return matchesSeriesFilter(getExpenseSeriesId(e), effectiveSeries);
+      }
       return true;
     });
-  }, [expenses, startDate, endDate]);
+  }, [expenses, startDate, endDate, effectiveSeries, reportType]);
 
   // Build unified tabular report payload (headers, rows, summary metrics)
   const reportData = useMemo((): {
@@ -206,29 +280,36 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
     switch (reportType) {
       case 'sales_register': {
         const salesBills = scopedBills.filter((b) => (b.totalSaleAmount || 0) > 0);
-        const totalSub = salesBills.reduce((s, b) => s + (b.subtotalSale || 0), 0);
-        const totalGst = salesBills.reduce((s, b) => s + (b.gstAmountSale || 0), 0);
-        const totalAmt = salesBills.reduce((s, b) => s + (b.totalSaleAmount || 0), 0);
-        const totalDue = salesBills.reduce((s, b) => s + (b.customerBalanceDue || 0), 0);
+        const totalSub = round2(salesBills.reduce((s, b) => s + getEffectiveGstBreakdown(b).subtotalSale, 0));
+        const totalGst = round2(salesBills.reduce((s, b) => s + getEffectiveGstBreakdown(b).gstAmountSale, 0));
+        const totalAmt = round2(salesBills.reduce((s, b) => s + getEffectiveGstBreakdown(b).totalSaleAmount, 0));
+        const totalDue = round2(salesBills.reduce((s, b) => s + (b.customerBalanceDue || 0), 0));
 
         return {
-          title: `Sales Register (${effectiveSeries.toUpperCase()})`,
-          headers: ['Date', 'Master Ref', 'Invoice No', 'Customer', 'GSTIN', 'Taxable', 'GST', 'Total', 'Balance Due'],
-          numericCols: [5, 6, 7, 8],
-          rows: salesBills.map((b) => [
-            formatDate(b.date),
-            b.masterRefNo || '—',
-            b.billNumber,
-            b.customerName,
-            b.customerGstin || (isVaultBill(b) ? 'Vault' : 'Unregistered'),
-            b.subtotalSale || 0,
-            b.gstAmountSale || 0,
-            b.totalSaleAmount || 0,
-            b.customerBalanceDue || 0,
-          ]),
+          title: `Sales Register (${effectiveSeries === 'series_3' ? 'SERIES 3 DRAFT' : effectiveSeries.toUpperCase()})`,
+          headers: ['Date', 'Series', 'Master Ref', 'Invoice No', 'Customer', 'GSTIN', 'Taxable', 'CGST', 'SGST', 'IGST', 'Total', 'Balance Due'],
+          numericCols: [6, 7, 8, 9, 10, 11],
+          rows: salesBills.map((b) => {
+            const sId = getBillSeriesId(b);
+            const g = getEffectiveGstBreakdown(b);
+            return [
+              formatDate(b.date),
+              seriesShortTag(sId),
+              b.masterRefNo || '—',
+              b.billNumber,
+              b.customerName,
+              b.customerGstin || (sId === 'series_2' ? 'Estimate' : 'Unregistered'),
+              g.subtotalSale,
+              g.cgstAmount,
+              g.sgstAmount,
+              g.igstAmount,
+              g.totalSaleAmount,
+              b.customerBalanceDue || 0,
+            ];
+          }),
           metrics: [
-            { label: 'Invoices', value: String(salesBills.length) },
-            { label: 'Taxable Sales', value: formatCurrency(totalSub) },
+            { label: 'Sales Invoices', value: String(salesBills.length) },
+            { label: 'Pre-GST Taxable Sales', value: formatCurrency(totalSub) },
             { label: 'Output GST', value: formatCurrency(totalGst) },
             { label: 'Total Billed / Due', value: `${formatCurrency(totalAmt)} (${formatCurrency(totalDue)} due)` },
           ],
@@ -237,30 +318,46 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
 
       case 'purchase_register': {
         const purchaseBills = scopedBills.filter((b) => (b.totalCostAmount || 0) > 0);
-        const totalSub = purchaseBills.reduce((s, b) => s + (b.subtotalCost || 0), 0);
-        const totalGst = purchaseBills.reduce((s, b) => s + (b.gstAmountCost || 0), 0);
-        const totalCost = purchaseBills.reduce((s, b) => s + (b.totalCostAmount || 0), 0);
-        const totalPayable = purchaseBills.reduce((s, b) => s + (b.manufacturerBalanceDue || 0), 0);
+        const totalSub = round2(
+          purchaseBills.reduce((s, b) => s + getEffectivePurchaseGstBreakdown(b).subtotalCost, 0)
+        );
+        const totalItc = round2(
+          purchaseBills.reduce((s, b) => {
+            const p = getEffectivePurchaseGstBreakdown(b);
+            return s + (p.itcEligible ? p.gstAmountCost : 0);
+          }, 0)
+        );
+        const totalCost = round2(
+          purchaseBills.reduce((s, b) => s + getEffectivePurchaseGstBreakdown(b).totalCostAmount, 0)
+        );
+        const totalPayable = round2(
+          purchaseBills.reduce((s, b) => s + (b.manufacturerBalanceDue || 0), 0)
+        );
 
         return {
-          title: `Purchase Register (${effectiveSeries.toUpperCase()})`,
-          headers: ['Date', 'Master Ref', 'Bill No', 'Supplier / Mill', 'GSTIN', 'Taxable Cost', 'Input GST', 'Total Purchase', 'Payable Due'],
-          numericCols: [5, 6, 7, 8],
-          rows: purchaseBills.map((b) => [
-            formatDate(b.date),
-            b.masterRefNo || '—',
-            b.billNumber,
-            b.manufacturerName,
-            b.manufacturerGstin || (isVaultBill(b) ? 'Vault' : '—'),
-            b.subtotalCost || 0,
-            b.gstAmountCost || 0,
-            b.totalCostAmount || 0,
-            b.manufacturerBalanceDue || 0,
-          ]),
+          title: `Purchase Register (${effectiveSeries === 'series_3' ? 'SERIES 3 DRAFT' : effectiveSeries.toUpperCase()})`,
+          headers: ['Date', 'Purchase Series', 'Internal #', 'Vendor Inv #', 'Supplier / Mill', 'GSTIN', 'Pre-GST Cost', 'Input GST', 'ITC Status', 'Total Purchase', 'Payable Due'],
+          numericCols: [6, 7, 9, 10],
+          rows: purchaseBills.map((b) => {
+            const p = getEffectivePurchaseGstBreakdown(b);
+            return [
+              formatDate(b.date),
+              seriesShortTag(p.purchaseSeries),
+              b.billNumber,
+              b.vendorInvoiceNumber || '—',
+              b.manufacturerName,
+              b.manufacturerGstin || (p.purchaseSeries === 'series_2' ? 'Non-GST' : '—'),
+              p.subtotalCost,
+              p.gstAmountCost,
+              p.itcEligible ? 'ITC Eligible' : 'No ITC / Non-GST',
+              p.totalCostAmount,
+              b.manufacturerBalanceDue || 0,
+            ];
+          }),
           metrics: [
             { label: 'Purchase Bills', value: String(purchaseBills.length) },
-            { label: 'Taxable Purchase', value: formatCurrency(totalSub) },
-            { label: 'Input GST (ITC)', value: formatCurrency(totalGst) },
+            { label: 'Pre-GST Purchase Cost', value: formatCurrency(totalSub) },
+            { label: 'Eligible Input GST (ITC)', value: formatCurrency(totalItc) },
             { label: 'Total Cost / Payable', value: `${formatCurrency(totalCost)} (${formatCurrency(totalPayable)} due)` },
           ],
         };
@@ -309,11 +406,11 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
         // Check all series-eligible bills so payments received in-range for prior-period invoices are captured
         bills.forEach((b) => {
           if (!includeHistorical && b.isHistorical) return;
-          const isVault = isVaultBill(b);
-          if (effectiveSeries === 'gst' && isVault) return;
-          if (effectiveSeries === 'non_gst' && !isVault) return;
+          const saleMatches = matchesSeriesFilter(getBillSeriesId(b), effectiveSeries);
+          const purchaseMatches = matchesSeriesFilter(getPurchaseSeriesId(b), effectiveSeries);
+          if (!saleMatches && !purchaseMatches) return;
 
-          if (includeCustomerRole && b.customerId === chosenParty.id) {
+          if (includeCustomerRole && saleMatches && b.customerId === chosenParty.id) {
             if (b.totalSaleAmount > 0 && inDateRange(b.date)) {
               entries.push({
                 date: b.date,
@@ -336,7 +433,7 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
             });
           }
 
-          if (includeManufacturerRole && b.manufacturerId === chosenParty.id) {
+          if (includeManufacturerRole && purchaseMatches && b.manufacturerId === chosenParty.id) {
             if (b.totalCostAmount > 0 && inDateRange(b.date)) {
               entries.push({
                 date: b.date,
@@ -415,64 +512,72 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
 
       case 'dual_costing_profit': {
         const orderBills = scopedBills.filter((b) => (b.totalSaleAmount || 0) > 0);
-        // Compute Credit/Debit Note adjustment per linked bill
+        // Compute strictly PRE-GST Credit/Debit Note adjustment per linked bill
         const getNoteAdjustmentForBill = (b: Bill): number => {
-          return scopedNotes.reduce((adj, n) => {
-            const linked =
-              (n.originalBillId && n.originalBillId === b.id) ||
-              (n.originalBillNumber &&
-                n.originalBillNumber.trim().toLowerCase() === b.billNumber.trim().toLowerCase());
-            if (!linked) return adj;
-            if (n.partyType === 'customer') {
-              return adj + (n.type === 'credit_note' ? -(n.totalAmount || 0) : n.totalAmount || 0);
-            }
-            // Manufacturer debit note reduces factory cost (increases profit); credit note increases cost
-            return adj + (n.type === 'debit_note' ? n.totalAmount || 0 : -(n.totalAmount || 0));
-          }, 0);
+          return round2(
+            scopedNotes.reduce((adj, n) => {
+              const linked =
+                (n.originalBillId && n.originalBillId === b.id) ||
+                (n.originalBillNumber &&
+                  n.originalBillNumber.trim().toLowerCase() === b.billNumber.trim().toLowerCase());
+              if (!linked) return adj;
+              const baseAmt = n.taxableAmount || 0;
+              if (n.partyType === 'customer') {
+                return adj + (n.type === 'credit_note' ? -baseAmt : baseAmt);
+              }
+              // Manufacturer debit note reduces factory cost (increases profit); credit note increases cost
+              return adj + (n.type === 'debit_note' ? baseAmt : -baseAmt);
+            }, 0)
+          );
         };
 
-        const totSale = orderBills.reduce((s, b) => s + (b.totalSaleAmount || 0), 0);
-        const totCost = orderBills.reduce((s, b) => s + (b.totalCostAmount || 0), 0);
-        const totDye = orderBills.reduce((s, b) => s + (b.stereoDyeCost || 0), 0);
-        const totNoteAdj = orderBills.reduce((s, b) => s + getNoteAdjustmentForBill(b), 0);
-        const totProfit = orderBills.reduce(
-          (s, b) =>
-            s +
-            ((b.totalSaleAmount || 0) -
-              (b.totalCostAmount || 0) -
-              (b.stereoDyeCost || 0) +
-              getNoteAdjustmentForBill(b)),
-          0
-        );
-        const avgMargin = totSale > 0 ? ((totProfit / totSale) * 100).toFixed(1) : '0.0';
+        // SSOT: Pre-GST Sale - Pre-GST Cost (Stereo Die cost is already inside subtotalCost; never double-subtract!)
+        const totSale = round2(orderBills.reduce((s, b) => s + computeProfitAndMargin(b).taxableSale, 0));
+        const totCost = round2(orderBills.reduce((s, b) => s + computeProfitAndMargin(b).taxableCost, 0));
+        const totNoteAdj = round2(orderBills.reduce((s, b) => s + getNoteAdjustmentForBill(b), 0));
+        const totProfit = round2(totSale - totCost + totNoteAdj);
+        const avgMargin = totSale > 0 ? ((totProfit / totSale) * 100).toFixed(2) : '0.00';
 
         return {
-          title: 'Order-Wise Dual-Costing & Net Profit Report',
-          headers: ['Date', 'Bill No', 'Customer', 'Manufacturer', 'Sale Value', 'Factory Cost', 'Dye Cost', 'CN/DN Adj', 'Net Profit', 'Margin %'],
-          numericCols: [4, 5, 6, 7, 8],
+          title: 'Order-Wise Dual-Costing & Net Profit Report (Pre-GST)',
+          headers: [
+            'Date',
+            'Bill No',
+            'Sale Series',
+            'Purchase Series',
+            'Customer',
+            'Manufacturer',
+            'Pre-GST Sale',
+            'Pre-GST Cost',
+            'CN/DN Adj',
+            'Net Profit',
+            'Margin %',
+          ],
+          numericCols: [6, 7, 8, 9],
           rows: orderBills.map((b) => {
-            const dye = b.stereoDyeCost || 0;
+            const pm = computeProfitAndMargin(b);
             const noteAdj = getNoteAdjustmentForBill(b);
-            const profit = (b.totalSaleAmount || 0) - (b.totalCostAmount || 0) - dye + noteAdj;
-            const pct = b.totalSaleAmount > 0 ? `${((profit / b.totalSaleAmount) * 100).toFixed(1)}%` : '0.0%';
+            const profit = round2(pm.netProfit + noteAdj);
+            const pct = pm.taxableSale > 0 ? `${((profit / pm.taxableSale) * 100).toFixed(2)}%` : '0.00%';
             return [
               formatDate(b.date),
               b.billNumber,
+              seriesShortTag(getBillSeriesId(b)),
+              seriesShortTag(getPurchaseSeriesId(b)),
               b.customerName,
               b.manufacturerName,
-              b.totalSaleAmount || 0,
-              b.totalCostAmount || 0,
-              dye,
+              pm.taxableSale,
+              pm.taxableCost,
               noteAdj,
               profit,
               pct,
             ];
           }),
           metrics: [
-            { label: 'Gross Sale Value', value: formatCurrency(totSale) },
-            { label: 'Factory + Dye Cost', value: formatCurrency(totCost + totDye) },
-            { label: 'CN/DN Adjustments', value: formatCurrency(totNoteAdj) },
-            { label: 'Net Realized Profit', value: `${formatCurrency(totProfit)} (${avgMargin}%)` },
+            { label: 'Pre-GST Sale Value', value: formatCurrency(totSale) },
+            { label: 'Pre-GST Cost (incl. Stereo Die)', value: formatCurrency(totCost) },
+            { label: 'Pre-GST CN/DN Adjustments', value: formatCurrency(totNoteAdj) },
+            { label: 'Net Billed Profit (Pre-GST)', value: `${formatCurrency(totProfit)} (${avgMargin}%)` },
           ],
         };
       }
@@ -483,7 +588,7 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
 
         return {
           title: 'Credit & Debit Note Register',
-          headers: ['Date', 'Note No', 'Type', 'Party', 'Original Bill', 'Reason', 'Subtotal', 'GST', 'Total Amount'],
+          headers: ['Date', 'Note No', 'Type', 'Party', 'Original Bill', 'Reason', 'Taxable Amt', 'GST', 'Total Amount'],
           numericCols: [6, 7, 8],
           rows: scopedNotes.map((n) => [
             formatDate(n.date),
@@ -492,7 +597,7 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
             n.partyName,
             n.originalBillNumber || '—',
             n.reason,
-            n.subtotal || 0,
+            n.taxableAmount || 0,
             n.gstAmount || 0,
             n.totalAmount || 0,
           ]),
@@ -613,8 +718,13 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
       }
 
       case 'ca_gst_export': {
-        // Strictly Series 1 GST Only (Zero Non-GST Vault Data)
-        const gstBills = scopedBills.filter((b) => !isVaultBill(b));
+        // Strictly Series 1 GST Sales & Series 1 ITC-Eligible Purchases/Expenses (exact CGST/SGST/IGST)
+        const gstSalesBills = scopedBills.filter(
+          (b) => (b.totalSaleAmount || 0) > 0 && getBillSeriesId(b) === 'series_1' && getEffectiveGstBreakdown(b).gstEnabled
+        );
+        const gstPurchaseBills = scopedBills.filter(
+          (b) => (b.totalCostAmount || 0) > 0 && getPurchaseSeriesId(b) === 'series_1' && getEffectivePurchaseGstBreakdown(b).itcEligible
+        );
         const gstNotes = scopedNotes.filter((n) => !isNoteVault(n));
         const cnOutputGstAdj = gstNotes
           .filter((n) => n.partyType === 'customer')
@@ -623,37 +733,42 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
           .filter((n) => n.partyType === 'manufacturer')
           .reduce((s, n) => s + (n.type === 'debit_note' ? -(n.gstAmount || 0) : n.gstAmount || 0), 0);
 
-        const outputGst = gstBills.reduce((s, b) => s + (b.gstAmountSale || 0), 0) + cnOutputGstAdj;
-        const inputGst =
-          gstBills.reduce((s, b) => s + (b.gstAmountCost || 0), 0) +
-          scopedExpenses.filter((e) => e.isGstDeductible).reduce((s, e) => s + (e.gstAmount || 0), 0) +
-          dnInputGstAdj;
-        const taxableOut = gstBills.reduce((s, b) => s + (b.subtotalSale || 0), 0);
+        const outputGst = round2(
+          gstSalesBills.reduce((s, b) => s + getEffectiveGstBreakdown(b).gstAmountSale, 0) + cnOutputGstAdj
+        );
+        const inputGst = round2(
+          gstPurchaseBills.reduce((s, b) => s + getEffectivePurchaseGstBreakdown(b).gstAmountCost, 0) +
+            scopedExpenses.reduce((s, e) => s + getExpenseGstBreakdown(e).gstAmount, 0) +
+            dnInputGstAdj
+        );
+        const taxableOut = round2(
+          gstSalesBills.reduce((s, b) => s + getEffectiveGstBreakdown(b).subtotalSale, 0)
+        );
 
         return {
           title: 'CA Monthly GST Export Pack (Series 1 GST Only)',
-          headers: ['Date', 'Invoice No', 'Party Name', 'GSTIN', 'Taxable Value', 'CGST (9%)', 'SGST (9%)', 'Total GST', 'Invoice Total'],
-          numericCols: [4, 5, 6, 7, 8],
-          rows: gstBills.map((b) => {
-            const gst = b.gstAmountSale || 0;
-            const half = Math.round(gst / 2);
+          headers: ['Date', 'Invoice No', 'Party Name', 'GSTIN', 'Taxable Value', 'CGST', 'SGST', 'IGST', 'Total GST', 'Invoice Total'],
+          numericCols: [4, 5, 6, 7, 8, 9],
+          rows: gstSalesBills.map((b) => {
+            const g = getEffectiveGstBreakdown(b);
             return [
               formatDate(b.date),
               b.billNumber,
               b.customerName,
               b.customerGstin || 'B2C / Unregistered',
-              b.subtotalSale || 0,
-              half,
-              gst - half,
-              gst,
-              b.totalSaleAmount || 0,
+              g.subtotalSale,
+              g.cgstAmount,
+              g.sgstAmount,
+              g.igstAmount,
+              g.gstAmountSale,
+              g.totalSaleAmount,
             ];
           }),
           metrics: [
-            { label: 'GST Invoices / Notes (S1)', value: `${gstBills.length} / ${gstNotes.length}` },
-            { label: 'Taxable Turnover', value: formatCurrency(taxableOut) },
-            { label: 'Net Output GST / Input ITC', value: `${formatCurrency(outputGst)} / ${formatCurrency(inputGst)}` },
-            { label: 'Net GST Payable', value: formatCurrency(Math.max(0, outputGst - inputGst)) },
+            { label: 'S1 Sales / S1 ITC Purchases', value: `${gstSalesBills.length} / ${gstPurchaseBills.length + scopedExpenses.length}` },
+            { label: 'Taxable Turnover (S1)', value: formatCurrency(taxableOut) },
+            { label: 'Output GST / Eligible ITC', value: `${formatCurrency(outputGst)} / ${formatCurrency(inputGst)}` },
+            { label: 'Net GST Payable', value: formatCurrency(Math.max(0, round2(outputGst - inputGst))) },
           ],
         };
       }
@@ -730,60 +845,73 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
       return true;
     };
 
-    const gstBills = bills.filter((b) => !b.isHistorical && !isVaultBill(b) && inRange(b.date));
-    const gstSales = gstBills.filter((b) => (b.totalSaleAmount || 0) > 0);
-    const gstPurchases = gstBills.filter((b) => (b.totalCostAmount || 0) > 0);
+    const liveBillsInRange = bills.filter((b) => !b.isHistorical && inRange(b.date));
+    const gstSales = liveBillsInRange.filter(
+      (b) => (b.totalSaleAmount || 0) > 0 && getBillSeriesId(b) === 'series_1' && getEffectiveGstBreakdown(b).gstEnabled
+    );
+    const gstPurchases = liveBillsInRange.filter(
+      (b) => (b.totalCostAmount || 0) > 0 && getPurchaseSeriesId(b) === 'series_1' && getEffectivePurchaseGstBreakdown(b).itcEligible
+    );
     const gstNotes = creditDebitNotes.filter((n) => n.status !== 'cancelled' && !isNoteVault(n) && inRange(n.date));
-    const gstExpenses = expenses.filter((e) => e.isGstDeductible && inRange(e.date));
+    const gstExpenses = expenses.filter((e) => inRange(e.date) && getExpenseGstBreakdown(e).itcEligible);
 
     const salesSheetRows = gstSales.map((b) => {
-      const gst = b.gstAmountSale || 0;
-      const half = Math.round(gst / 2);
+      const g = getEffectiveGstBreakdown(b);
       return {
         Date: formatDate(b.date),
         'Invoice No': b.billNumber,
         'Master Ref': b.masterRefNo || '',
         'Customer Name': b.customerName,
         GSTIN: b.customerGstin || 'B2C / Unregistered',
-        'Taxable Value (₹)': b.subtotalSale || 0,
-        'CGST (₹)': half,
-        'SGST (₹)': gst - half,
-        'Total GST (₹)': gst,
-        'Invoice Total (₹)': b.totalSaleAmount || 0,
+        'GST Rate (%)': g.gstRate,
+        'Supply Type': g.taxSupplyType === 'inter_state' ? 'IGST (Inter-State)' : 'CGST+SGST (Intra-State)',
+        'Taxable Value (₹)': g.subtotalSale,
+        'CGST (₹)': g.cgstAmount,
+        'SGST (₹)': g.sgstAmount,
+        'IGST (₹)': g.igstAmount,
+        'Total GST (₹)': g.gstAmountSale,
+        'Round Off (₹)': g.roundOff,
+        'Invoice Total (₹)': g.totalSaleAmount,
       };
     });
 
     const purchaseSheetRows = [
       ...gstPurchases.map((b) => {
-        const gst = b.gstAmountCost || 0;
-        const half = Math.round(gst / 2);
+        const p = getEffectivePurchaseGstBreakdown(b);
         return {
           Date: formatDate(b.date),
-          'Bill / Voucher No': b.billNumber,
+          'Internal Serial #': b.billNumber,
+          'Vendor Invoice #': b.vendorInvoiceNumber || '',
           'Supplier / Mill': b.manufacturerName,
           GSTIN: b.manufacturerGstin || '',
-          Category: 'Factory Purchase',
-          'Taxable Cost (₹)': b.subtotalCost || 0,
-          'CGST ITC (₹)': half,
-          'SGST ITC (₹)': gst - half,
-          'Total Input GST (₹)': gst,
-          'Total Bill (₹)': b.totalCostAmount || 0,
+          Category: 'Factory Purchase (Series 1 ITC)',
+          'GST Rate (%)': p.gstRate,
+          'Supply Type': p.taxSupplyType === 'inter_state' ? 'IGST (Inter-State)' : 'CGST+SGST (Intra-State)',
+          'Taxable Cost (₹)': p.subtotalCost,
+          'CGST ITC (₹)': p.cgstAmount,
+          'SGST ITC (₹)': p.sgstAmount,
+          'IGST ITC (₹)': p.igstAmount,
+          'Total Input GST (₹)': p.gstAmountCost,
+          'Total Bill (₹)': p.totalCostAmount,
         };
       }),
       ...gstExpenses.map((e) => {
-        const gst = e.gstAmount || 0;
-        const half = Math.round(gst / 2);
+        const eg = getExpenseGstBreakdown(e);
         return {
           Date: formatDate(e.date),
-          'Bill / Voucher No': e.id,
-          'Supplier / Mill': e.title,
+          'Internal Serial #': e.receiptRef || e.id,
+          'Vendor Invoice #': e.vendorInvoiceNumber || '',
+          'Supplier / Mill': e.recipientName || e.title,
           GSTIN: '',
-          Category: e.category || 'GST Expense',
-          'Taxable Cost (₹)': Math.max(0, (e.amount || 0) - gst),
-          'CGST ITC (₹)': half,
-          'SGST ITC (₹)': gst - half,
-          'Total Input GST (₹)': gst,
-          'Total Bill (₹)': e.amount || 0,
+          Category: `${e.category || 'GST Expense'} (ITC)`,
+          'GST Rate (%)': e.gstRate || 0,
+          'Supply Type': e.taxSupplyType === 'inter_state' ? 'IGST (Inter-State)' : 'CGST+SGST (Intra-State)',
+          'Taxable Cost (₹)': eg.taxableCost,
+          'CGST ITC (₹)': eg.cgstAmount,
+          'SGST ITC (₹)': eg.sgstAmount,
+          'IGST ITC (₹)': eg.igstAmount,
+          'Total Input GST (₹)': eg.gstAmount,
+          'Total Bill (₹)': eg.totalAmount,
         };
       }),
     ];
@@ -804,38 +932,42 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
     }));
 
     const bankEntryRows: Array<Record<string, any>> = [];
-    // Include strictly Series 1 GST Bill Bank Receipts & Payouts
+    // Include strictly Series 1 GST Bill Bank Receipts & Series 1 GST Purchase Payouts
     bills
-      .filter((b) => !isVaultBill(b))
+      .filter((b) => !b.isHistorical)
       .forEach((b) => {
-        (b.customerPayments || []).forEach((p) => {
-          if (inRange(p.date) && p.mode !== 'cash') {
-            bankEntryRows.push({
-              Date: formatDate(p.date),
-              Direction: 'Receipt (In)',
-              Party: b.customerName,
-              'Linked Bill': b.billNumber,
-              Mode: p.mode.toUpperCase(),
-              'UTR / Reference': p.referenceNo || '',
-              'Amount (₹)': p.amount || 0,
-              Series: 'Series 1 GST',
-            });
-          }
-        });
-        (b.manufacturerPayments || []).forEach((p) => {
-          if (inRange(p.date) && p.mode !== 'cash') {
-            bankEntryRows.push({
-              Date: formatDate(p.date),
-              Direction: 'Payout (Out)',
-              Party: b.manufacturerName,
-              'Linked Bill': b.billNumber,
-              Mode: p.mode.toUpperCase(),
-              'UTR / Reference': p.referenceNo || '',
-              'Amount (₹)': p.amount || 0,
-              Series: 'Series 1 GST',
-            });
-          }
-        });
+        if (getBillSeriesId(b) === 'series_1') {
+          (b.customerPayments || []).forEach((p) => {
+            if (inRange(p.date) && p.mode !== 'cash') {
+              bankEntryRows.push({
+                Date: formatDate(p.date),
+                Direction: 'Receipt (In)',
+                Party: b.customerName,
+                'Linked Bill': b.billNumber,
+                Mode: p.mode.toUpperCase(),
+                'UTR / Reference': p.referenceNo || '',
+                'Amount (₹)': p.amount || 0,
+                Series: 'Series 1 GST Sale',
+              });
+            }
+          });
+        }
+        if (getPurchaseSeriesId(b) === 'series_1') {
+          (b.manufacturerPayments || []).forEach((p) => {
+            if (inRange(p.date) && p.mode !== 'cash') {
+              bankEntryRows.push({
+                Date: formatDate(p.date),
+                Direction: 'Payout (Out)',
+                Party: b.manufacturerName,
+                'Linked Bill': b.billNumber,
+                Mode: p.mode.toUpperCase(),
+                'UTR / Reference': p.referenceNo || '',
+                'Amount (₹)': p.amount || 0,
+                Series: 'Series 1 GST Purchase',
+              });
+            }
+          });
+        }
       });
 
     // Include strictly Series 1 GST reconciled bank statement rows (zero Non-GST Vault rows)
@@ -861,30 +993,33 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
       // ignore malformed cache
     }
 
-    const totalOutputGst =
-      gstSales.reduce((s, b) => s + (b.gstAmountSale || 0), 0) +
-      gstNotes
-        .filter((n) => n.partyType === 'customer')
-        .reduce((s, n) => s + (n.type === 'credit_note' ? -(n.gstAmount || 0) : n.gstAmount || 0), 0);
+    const totalOutputGst = round2(
+      gstSales.reduce((s, b) => s + getEffectiveGstBreakdown(b).gstAmountSale, 0) +
+        gstNotes
+          .filter((n) => n.partyType === 'customer')
+          .reduce((s, n) => s + (n.type === 'credit_note' ? -(n.gstAmount || 0) : n.gstAmount || 0), 0)
+    );
 
-    const totalInputGst =
-      gstPurchases.reduce((s, b) => s + (b.gstAmountCost || 0), 0) +
-      gstExpenses.reduce((s, e) => s + (e.gstAmount || 0), 0) +
-      gstNotes
-        .filter((n) => n.partyType === 'manufacturer')
-        .reduce((s, n) => s + (n.type === 'debit_note' ? -(n.gstAmount || 0) : n.gstAmount || 0), 0);
+    const totalInputGst = round2(
+      gstPurchases.reduce((s, b) => s + getEffectivePurchaseGstBreakdown(b).gstAmountCost, 0) +
+        gstExpenses.reduce((s, e) => s + getExpenseGstBreakdown(e).gstAmount, 0) +
+        gstNotes
+          .filter((n) => n.partyType === 'manufacturer')
+          .reduce((s, n) => s + (n.type === 'debit_note' ? -(n.gstAmount || 0) : n.gstAmount || 0), 0)
+    );
 
     const summaryRows = [
-      { Metric: 'Report Scope', Value: 'Series 1 Regular GST Only (Zero Non-GST Vault Records)' },
+      { Metric: 'Report Scope', Value: 'Series 1 Regular GST Sales & ITC-Eligible Purchases Only (Zero Non-GST / Series 2 Records)' },
       { Metric: 'Period', Value: `${formatDate(startDate)} to ${formatDate(endDate)}` },
-      { Metric: 'Total GST Sales Invoices', Value: gstSales.length },
-      { Metric: 'Total Taxable Sales (₹)', Value: gstSales.reduce((s, b) => s + (b.subtotalSale || 0), 0) },
+      { Metric: 'Total GST Sales Invoices (Series 1)', Value: gstSales.length },
+      { Metric: 'Total Taxable Sales (₹)', Value: round2(gstSales.reduce((s, b) => s + getEffectiveGstBreakdown(b).subtotalSale, 0)) },
       { Metric: 'Net Output GST Liability (₹)', Value: totalOutputGst },
-      { Metric: 'Total GST Purchases & Expenses', Value: purchaseSheetRows.length },
+      { Metric: 'Total ITC-Eligible Purchases & Expenses (Series 1)', Value: purchaseSheetRows.length },
+      { Metric: 'Total Taxable Purchases & Expenses (₹)', Value: round2(gstPurchases.reduce((s, b) => s + getEffectivePurchaseGstBreakdown(b).subtotalCost, 0) + gstExpenses.reduce((s, e) => s + getExpenseGstBreakdown(e).taxableCost, 0)) },
       { Metric: 'Net Input GST Credit / ITC (₹)', Value: totalInputGst },
       { Metric: 'GST Credit & Debit Notes Count', Value: gstNotes.length },
       { Metric: 'GST Bank Entries Count', Value: bankEntryRows.length },
-      { Metric: 'Net GST Payable (₹)', Value: Math.max(0, totalOutputGst - totalInputGst) },
+      { Metric: 'Net GST Payable (₹)', Value: Math.max(0, round2(totalOutputGst - totalInputGst)) },
     ];
 
     const wb = XLSX.utils.book_new();
@@ -1025,11 +1160,12 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
                     <span className="truncate">Series 1 · Regular GST Only</span>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-3 gap-1 p-1 bg-slate-200/70 rounded-lg">
+                  <div className="grid grid-cols-4 gap-1 p-1 bg-slate-200/70 rounded-lg">
                     {(
                       [
-                        { id: 'gst', label: 'GST' },
-                        { id: 'non_gst', label: 'Vault' },
+                        { id: 'gst', label: 'S1 · GST' },
+                        { id: 'non_gst', label: 'S2 · No GST' },
+                        { id: 'series_3', label: 'S3 · Draft' },
                         { id: 'master', label: 'Master' },
                       ] as const
                     ).map((s) => (
@@ -1037,7 +1173,7 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
                         key={s.id}
                         type="button"
                         onClick={() => setSeriesFilter(s.id)}
-                        className={`py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                        className={`py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                           effectiveSeries === s.id
                             ? 'bg-white text-slate-900 shadow-2xs'
                             : 'text-slate-600 hover:text-slate-900'
@@ -1123,7 +1259,12 @@ export const ReportsCenterModal: React.FC<ReportsCenterModalProps> = ({
               {effectiveSeries === 'non_gst' && (
                 <span className="inline-flex items-center gap-1 text-xs text-slate-500">
                   <Lock className="w-3 h-3 text-[#C87D4B]" />
-                  Viewing Series 2 Stealth Vault
+                  Viewing Series 2 (Non-GST / No ITC)
+                </span>
+              )}
+              {effectiveSeries === 'series_3' && (
+                <span className="inline-flex items-center gap-1 text-xs text-slate-500">
+                  Viewing Series 3 (Default / Draft)
                 </span>
               )}
             </div>

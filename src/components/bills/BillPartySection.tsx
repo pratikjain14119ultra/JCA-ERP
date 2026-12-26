@@ -25,8 +25,11 @@ export interface BillPartySectionProps {
   customMfgName: any;
   customerAutofillFeedback: any;
   customers: any;
+  gstEnabled?: boolean;
+  gstRatePercent?: number;
   initialBillNumber: any;
   isCreditLimitExceeded: any;
+  isEditing?: boolean;
   isNonGstUnlocked: any;
   manufacturers: any;
   mfgBankAccountInput: any;
@@ -39,10 +42,21 @@ export interface BillPartySectionProps {
   mfgQrDetailInput: any;
   mfgShortNameInput: any;
   mfgTaxType: any;
+  onChangePurchaseGstRate?: (rate: number) => void;
+  onChangePurchaseTaxSupplyType?: (supplyType: 'intra_state' | 'inter_state') => void;
+  onSelectPurchaseSeries?: (series: 'series_1' | 'series_2' | 'series_3') => void;
+  onToggleGst?: (enabled: boolean) => void;
+  onTogglePurchaseGst?: (enabled: boolean) => void;
   projectedCustomerBalance: any;
+  purchaseGstEnabled?: boolean;
+  purchaseGstRatePercent?: number;
+  purchaseSeries?: 'series_1' | 'series_2' | 'series_3';
+  purchaseSeriesSnapshot?: any;
+  purchaseTaxSupplyType?: 'intra_state' | 'inter_state';
   savedCityOptions: any;
   selectedCustId: any;
   selectedMfgId: any;
+  seriesSnapshot?: any;
   setBillNumber: any;
   setCustAddressInput: any;
   setCustCityInput: any;
@@ -67,9 +81,19 @@ export interface BillPartySectionProps {
   setMfgTaxType: any;
   setSelectedCustId: any;
   setSelectedMfgId: any;
+  setVendorInvoiceNumber?: (val: string) => void;
+  taxSupplyType?: 'intra_state' | 'inter_state';
+  vendorInvoiceNumber?: string;
 }
 
-export const BillPartySection: React.FC<BillPartySectionProps> = ({ activeCustomerCreditLimit, activeCustomerExistingOutstanding, autoNumbers, billNumber, creditLimitExceededBy, currentBillCustBalanceDue, custAddressInput, custCityInput, custCreditLimitInput, custEmailInput, custGstinInput, custMode, custName, custTaxType, custWhatsappInput, customCustName, customMfgName, customerAutofillFeedback, customers, initialBillNumber, isCreditLimitExceeded, isNonGstUnlocked, manufacturers, mfgBankAccountInput, mfgCityInput, mfgGstinInput, mfgIfscInput, mfgMode, mfgPaymentModeType, mfgPhoneInput, mfgQrDetailInput, mfgShortNameInput, mfgTaxType, projectedCustomerBalance, savedCityOptions, selectedCustId, selectedMfgId, setBillNumber, setCustAddressInput, setCustCityInput, setCustCreditLimitInput, setCustEmailInput, setCustGstinInput, setCustMode, setCustTaxType, setCustWhatsappInput, setCustomCustName, setCustomMfgName, setCustomerAutofillFeedback, setMfgBankAccountInput, setMfgCityInput, setMfgGstinInput, setMfgIfscInput, setMfgMode, setMfgPaymentModeType, setMfgPhoneInput, setMfgQrDetailInput, setMfgShortNameInput, setMfgTaxType, setSelectedCustId, setSelectedMfgId }) => {
+export const BillPartySection: React.FC<BillPartySectionProps> = ({ activeCustomerCreditLimit, activeCustomerExistingOutstanding, autoNumbers, billNumber, creditLimitExceededBy, currentBillCustBalanceDue, custAddressInput, custCityInput, custCreditLimitInput, custEmailInput, custGstinInput, custMode, custName, custTaxType, custWhatsappInput, customCustName, customMfgName, customerAutofillFeedback, customers, gstEnabled, gstRatePercent = 18, initialBillNumber, isCreditLimitExceeded, isEditing = false, isNonGstUnlocked, manufacturers, mfgBankAccountInput, mfgCityInput, mfgGstinInput, mfgIfscInput, mfgMode, mfgPaymentModeType, mfgPhoneInput, mfgQrDetailInput, mfgShortNameInput, mfgTaxType, onChangePurchaseGstRate, onChangePurchaseTaxSupplyType, onSelectPurchaseSeries, onToggleGst, onTogglePurchaseGst, projectedCustomerBalance, purchaseGstEnabled, purchaseGstRatePercent = 18, purchaseSeries = 'series_1', purchaseSeriesSnapshot, purchaseTaxSupplyType = 'intra_state', savedCityOptions, selectedCustId, selectedMfgId, seriesSnapshot, setBillNumber, setCustAddressInput, setCustCityInput, setCustCreditLimitInput, setCustEmailInput, setCustGstinInput, setCustMode, setCustTaxType, setCustWhatsappInput, setCustomCustName, setCustomMfgName, setCustomerAutofillFeedback, setMfgBankAccountInput, setMfgCityInput, setMfgGstinInput, setMfgIfscInput, setMfgMode, setMfgPaymentModeType, setMfgPhoneInput, setMfgQrDetailInput, setMfgShortNameInput, setMfgTaxType, setSelectedCustId, setSelectedMfgId, setVendorInvoiceNumber, taxSupplyType = 'intra_state', vendorInvoiceNumber = '' }) => {
+  const effectiveGstOn = gstEnabled !== undefined ? gstEnabled : custTaxType === 'gst';
+  const effectivePurchaseGstOn = purchaseGstEnabled !== undefined ? purchaseGstEnabled : mfgTaxType === 'gst';
+  const nextSeries1No = seriesSnapshot?.series_1?.nextAuto || autoNumbers.gstBillNo;
+  const nextSeries2No = seriesSnapshot?.series_2?.nextAuto || autoNumbers.nonGstBillNo;
+  const nextPurSeries1No = purchaseSeriesSnapshot?.series_1?.nextAuto || 'PUR-2627-001';
+  const nextPurSeries2No = purchaseSeriesSnapshot?.series_2?.nextAuto || 'PUR-NGST-001';
+  const nextPurSeries3No = purchaseSeriesSnapshot?.series_3?.nextAuto || 'PUR-DOC-001';
   return (
     <>
           <div className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-2xs space-y-4">
@@ -171,16 +195,22 @@ export const BillPartySection: React.FC<BillPartySectionProps> = ({ activeCustom
                       } else {
                         const cust = customers.find((c) => c.id === val);
                         if (cust) {
-                          setCustTaxType(cust.taxPreference);
+                          if (!isEditing) {
+                            if (onToggleGst) {
+                              onToggleGst(cust.taxPreference === 'gst');
+                            } else {
+                              setCustTaxType(cust.taxPreference);
+                              if (billNumber.startsWith('JP-') || billNumber.startsWith('EST-') || billNumber.startsWith('NGST-') || billNumber === '') {
+                                setBillNumber(cust.taxPreference === 'non_gst' ? nextSeries2No : nextSeries1No);
+                              }
+                            }
+                          }
                           setCustCityInput(cust.city || '');
                           setCustAddressInput(cust.address || '');
                           setCustEmailInput(cust.email || '');
                           setCustWhatsappInput(cust.whatsappNumbers || cust.phone || '');
                           setCustGstinInput(cust.gstin || '');
                           setCustCreditLimitInput(cust.creditLimit !== undefined ? cust.creditLimit.toString() : '');
-                          if (billNumber.startsWith('JP-') || billNumber.startsWith('NGST-') || billNumber === '') {
-                            setBillNumber(cust.taxPreference === 'non_gst' ? autoNumbers.nonGstBillNo : autoNumbers.gstBillNo);
-                          }
                           setCustomerAutofillFeedback(
                             `Auto-filled Address (${cust.address ? 'Found' : 'Default'}) & GSTIN (${cust.gstin || 'None'}) from saved profile for ${cust.name}`
                           );
@@ -385,55 +415,68 @@ export const BillPartySection: React.FC<BillPartySectionProps> = ({ activeCustom
 
               <div>
                 <label className="block text-xs font-bold text-slate-800 mb-1 flex items-center justify-between">
-                  <span>Customer Tax Invoice Type</span>
-                  <span className="text-[10px] text-indigo-600 font-bold">Auto Continuous Sequences</span>
+                  <span>Active Tax &amp; Series Status</span>
+                  <span className="text-[10px] text-indigo-600 font-bold">
+                    {effectiveGstOn
+                      ? `GST ${gstRatePercent}% · ${taxSupplyType === 'inter_state' ? 'IGST' : 'CGST + SGST'}`
+                      : 'GST OFF · Estimate'}
+                  </span>
                 </label>
                 <div className="flex gap-2 items-center">
                   <button
                     type="button"
                     onClick={() => {
-                      setCustTaxType('gst');
-                      setBillNumber(autoNumbers.gstBillNo);
+                      if (onToggleGst) {
+                        onToggleGst(true);
+                      } else {
+                        setCustTaxType('gst');
+                        if (!isEditing) setBillNumber(nextSeries1No);
+                      }
                     }}
                     className={`flex-1 py-2 px-3 text-xs font-bold rounded-lg border transition-all cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
-                      custTaxType === 'gst'
-                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                      effectiveGstOn
+                        ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
                         : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                     }`}
                   >
-                    <span>GST (18%) Continuous</span>
+                    <span>TAX INVOICE ({effectiveGstOn ? `${gstRatePercent}% GST` : 'With GST'})</span>
                     <span
-                      className={`text-[10px] font-extrabold px-1.5 py-0.2 rounded ${
-                        custTaxType === 'gst' ? 'bg-indigo-700 text-indigo-100' : 'bg-indigo-50 text-indigo-700 border border-indigo-100'
+                      className={`text-[10px] font-mono font-extrabold px-1.5 py-0.2 rounded ${
+                        effectiveGstOn ? 'bg-emerald-800 text-emerald-100' : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                       }`}
                     >
-                      Next #: {autoNumbers.gstBillNo}
+                      Series 1: {nextSeries1No}
                     </span>
                   </button>
-                  {isNonGstUnlocked && (
-                    <button
-                      type="button"
-                      onClick={() => {
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onToggleGst) {
+                        onToggleGst(false);
+                      } else {
                         setCustTaxType('non_gst');
-                        setBillNumber(autoNumbers.nonGstBillNo);
-                      }}
-                      className={`flex-1 py-2 px-3 text-xs font-bold rounded-lg border transition-all cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
-                        custTaxType === 'non_gst'
-                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
-                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        if (!isEditing) setBillNumber(nextSeries2No);
+                      }
+                    }}
+                    className={`flex-1 py-2 px-3 text-xs font-bold rounded-lg border transition-all cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
+                      !effectiveGstOn
+                        ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span>ESTIMATE (No GST)</span>
+                    <span
+                      className={`text-[10px] font-mono font-extrabold px-1.5 py-0.2 rounded ${
+                        !effectiveGstOn ? 'bg-amber-700 text-amber-100' : 'bg-amber-50 text-amber-800 border border-amber-200'
                       }`}
                     >
-                      <span>Non-GST / Bill Continuous</span>
-                      <span
-                        className={`text-[10px] font-extrabold px-1.5 py-0.2 rounded ${
-                          custTaxType === 'non_gst' ? 'bg-indigo-700 text-indigo-100' : 'bg-amber-50 text-amber-800 border border-amber-200'
-                        }`}
-                      >
-                        Next #: {autoNumbers.nonGstBillNo}
-                      </span>
-                    </button>
-                  )}
+                      Series 2: {nextSeries2No}
+                    </span>
+                  </button>
                 </div>
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Synced with Summary Totals GST toggle &amp; rate selector. Changing either updates the Invoice Series automatically.
+                </p>
               </div>
 
               <div>
@@ -701,6 +744,123 @@ export const BillPartySection: React.FC<BillPartySectionProps> = ({ activeCustom
                 </div>
               </div>
 
+              {/* Independent Purchase / Manufacturer GST & Series Routing */}
+              <div className="p-2.5 bg-purple-50/40 border border-purple-200/80 rounded-lg space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[11px] font-black text-purple-950">
+                    Purchase GST &amp; Series (Independent)
+                  </span>
+                  <span
+                    className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${
+                      effectivePurchaseGstOn
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : 'bg-amber-50 text-amber-800 border-amber-200'
+                    }`}
+                  >
+                    {effectivePurchaseGstOn
+                      ? `ITC Eligible · ${purchaseGstRatePercent}% ${purchaseTaxSupplyType === 'inter_state' ? 'IGST' : 'CGST+SGST'}`
+                      : 'No ITC / Non-GST Purchase'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onSelectPurchaseSeries) onSelectPurchaseSeries('series_1');
+                      else if (onTogglePurchaseGst) onTogglePurchaseGst(true);
+                      else setMfgTaxType('gst');
+                    }}
+                    className={`py-1.5 px-1.5 text-[10px] font-bold rounded-md border cursor-pointer text-center leading-tight ${
+                      purchaseSeries === 'series_1'
+                        ? 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-emerald-50'
+                    }`}
+                  >
+                    <div>S1 · With GST</div>
+                    <div className="font-mono text-[9px] opacity-85">{nextPurSeries1No}</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onSelectPurchaseSeries) onSelectPurchaseSeries('series_2');
+                      else if (onTogglePurchaseGst) onTogglePurchaseGst(false);
+                      else setMfgTaxType('non_gst');
+                    }}
+                    className={`py-1.5 px-1.5 text-[10px] font-bold rounded-md border cursor-pointer text-center leading-tight ${
+                      purchaseSeries === 'series_2'
+                        ? 'bg-amber-600 text-white border-amber-600 shadow-2xs'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-amber-50'
+                    }`}
+                  >
+                    <div>S2 · No GST</div>
+                    <div className="font-mono text-[9px] opacity-85">{nextPurSeries2No}</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onSelectPurchaseSeries) onSelectPurchaseSeries('series_3');
+                    }}
+                    className={`py-1.5 px-1.5 text-[10px] font-bold rounded-md border cursor-pointer text-center leading-tight ${
+                      purchaseSeries === 'series_3'
+                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-indigo-50'
+                    }`}
+                  >
+                    <div>S3 · Draft</div>
+                    <div className="font-mono text-[9px] opacity-85">{nextPurSeries3No}</div>
+                  </button>
+                </div>
+
+                {setVendorInvoiceNumber && (
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                      Vendor&apos;s Actual Invoice # (stored alongside internal serial)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. RI/2026-27/369"
+                      value={vendorInvoiceNumber}
+                      onChange={(e) => setVendorInvoiceNumber(e.target.value)}
+                      className="w-full px-2.5 py-1.5 bg-white border border-purple-200 focus:border-purple-500 rounded-md text-xs font-mono font-bold text-slate-900 outline-none"
+                    />
+                  </div>
+                )}
+
+                {effectivePurchaseGstOn && onChangePurchaseGstRate && (
+                  <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5">
+                    <div className="inline-flex rounded-md border border-slate-200 bg-white p-0.5">
+                      {[0, 5, 12, 18, 28].map((r) => (
+                        <button
+                          key={r}
+                          type="button"
+                          onClick={() => onChangePurchaseGstRate(r)}
+                          className={`px-1.5 py-0.5 text-[10px] font-bold rounded cursor-pointer tabular-nums ${
+                            purchaseGstRatePercent === r
+                              ? 'bg-emerald-700 text-white'
+                              : 'text-slate-600 hover:bg-slate-100'
+                          }`}
+                        >
+                          {r}%
+                        </button>
+                      ))}
+                    </div>
+                    {onChangePurchaseTaxSupplyType && (
+                      <select
+                        value={purchaseTaxSupplyType}
+                        onChange={(e) =>
+                          onChangePurchaseTaxSupplyType(e.target.value as 'intra_state' | 'inter_state')
+                        }
+                        className="px-2 py-1 bg-white border border-slate-200 rounded-md text-[10px] font-bold text-slate-800 cursor-pointer"
+                      >
+                        <option value="intra_state">CGST + SGST</option>
+                        <option value="inter_state">IGST</option>
+                      </select>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {/* Manufacturer Payment Type (Supports Single-Ledger Hybrid Vendors) */}
               <div className="space-y-2.5 pt-1">
                 <label className="block text-xs font-bold text-slate-800">
@@ -711,7 +871,8 @@ export const BillPartySection: React.FC<BillPartySectionProps> = ({ activeCustom
                     type="button"
                     onClick={() => {
                       setMfgPaymentModeType('gst_bank');
-                      setMfgTaxType('gst');
+                      if (onTogglePurchaseGst) onTogglePurchaseGst(true);
+                      else setMfgTaxType('gst');
                     }}
                     className={`py-2 px-1.5 text-[11px] font-bold rounded-lg border transition-all cursor-pointer flex items-center justify-center gap-1 text-center ${
                       mfgPaymentModeType === 'gst_bank'
@@ -726,7 +887,8 @@ export const BillPartySection: React.FC<BillPartySectionProps> = ({ activeCustom
                     type="button"
                     onClick={() => {
                       setMfgPaymentModeType('direct_qr');
-                      setMfgTaxType('non_gst');
+                      if (onTogglePurchaseGst) onTogglePurchaseGst(false);
+                      else setMfgTaxType('non_gst');
                     }}
                     className={`py-2 px-1.5 text-[11px] font-bold rounded-lg border transition-all cursor-pointer flex items-center justify-center gap-1 text-center ${
                       mfgPaymentModeType === 'direct_qr'
@@ -757,26 +919,32 @@ export const BillPartySection: React.FC<BillPartySectionProps> = ({ activeCustom
                   <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-bold text-slate-700">
-                        This Bill Series:
+                        This Purchase Series:
                       </span>
                       <div className="inline-flex rounded-md border border-slate-200 overflow-hidden bg-white">
                         <button
                           type="button"
-                          onClick={() => setMfgTaxType('gst')}
+                          onClick={() => {
+                            if (onTogglePurchaseGst) onTogglePurchaseGst(true);
+                            else setMfgTaxType('gst');
+                          }}
                           className={`px-2.5 py-1 text-[10px] font-bold cursor-pointer ${
-                            mfgTaxType === 'gst'
+                            effectivePurchaseGstOn
                               ? 'bg-emerald-700 text-white'
                               : 'text-slate-600 hover:bg-slate-100'
                           }`}
                         >
-                          GST (18%)
+                          GST ({purchaseGstRatePercent > 0 ? `${purchaseGstRatePercent}%` : '18%'})
                         </button>
                         {isNonGstUnlocked && (
                           <button
                             type="button"
-                            onClick={() => setMfgTaxType('non_gst')}
+                            onClick={() => {
+                              if (onTogglePurchaseGst) onTogglePurchaseGst(false);
+                              else setMfgTaxType('non_gst');
+                            }}
                             className={`px-2.5 py-1 text-[10px] font-bold cursor-pointer ${
-                              mfgTaxType === 'non_gst'
+                              !effectivePurchaseGstOn
                                 ? 'bg-purple-700 text-white'
                                 : 'text-slate-600 hover:bg-slate-100'
                             }`}
@@ -787,7 +955,7 @@ export const BillPartySection: React.FC<BillPartySectionProps> = ({ activeCustom
                       </div>
                     </div>
                     <p className="text-[10px] text-slate-500">
-                      Single ledger stores both GST Bank & Direct QR/Cash details without duplicate vendor accounts.
+                      Single ledger stores both GST Bank &amp; Direct QR/Cash details without duplicate vendor accounts.
                     </p>
                   </div>
                 )}

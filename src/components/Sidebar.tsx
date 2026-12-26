@@ -41,6 +41,7 @@ import {
   FolderOpen,
   Database,
   Compass,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { ActiveTab } from './Navbar';
 import { getUndoableRecentActions } from '../utils/recentActionsManager';
@@ -268,6 +269,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           label: 'Purchase & Expense',
           tab: 'expenses-ca',
           icon: FileSpreadsheet,
+        },
+        {
+          id: 'bill-linking',
+          label: 'Link Sales ↔ Purchases',
+          tab: 'bill-linking',
+          icon: ArrowLeftRight,
         },
         ...(onOpenSmartImporter
           ? [

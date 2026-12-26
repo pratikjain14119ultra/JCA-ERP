@@ -2,14 +2,25 @@ import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { Bill, Party, LineItem, UnitType, TaxType, ManufacturerPaymentModeType, OrderStatus, CatalogProduct, DocumentAttachment } from '../types';
 import { formatCurrency, formatDate, calculateNextBillNumbers } from '../utils/formatters';
-import { computeBillTotals, computeBalanceDue } from '../utils/billingMath';
+import {
+  computeBillTotals,
+  computeBalanceDue,
+  getEffectiveGstBreakdown,
+  getEffectivePurchaseGstBreakdown,
+  type TaxSupplyType,
+} from '../utils/billingMath';
 import {
   type BillSeriesId,
   SERIES_META,
+  PURCHASE_SERIES_META,
   getSeriesTrackerSnapshot,
+  getPurchaseSeriesTrackerSnapshot,
   getBillSeriesId,
+  getPurchaseSeriesId,
   recordManualSeriesNumber,
+  recordManualPurchaseSeriesNumber,
   checkSeriesDuplicate,
+  checkPurchaseSeriesDuplicate,
   getTodayIsoDate,
   formatDateDDMMYYYY,
   parseDDMMYYYYToIso,
@@ -68,6 +79,8 @@ import {
 import { BillPartySection } from './bills/BillPartySection';
 import { BillItemsTable } from './bills/BillItemsTable';
 import { BillSummaryTotals } from './bills/BillSummaryTotals';
+import { SplitBillEntryWorkspace, type BillEntryViewMode } from './bills/SplitBillEntryWorkspace';
+import { Columns2, Printer } from 'lucide-react';
 
 interface ItemPriceHistoryTooltipProps {
   item: LineItem;
@@ -878,6 +891,8 @@ interface Props {
   onOpenSecretVault?: () => void;
   onAddParty?: (party: Party) => void;
   onSaveBill: (bill: Bill) => void;
+  onSaveAndPrint?: (bill: Bill) => void;
+  onQuickLinkPurchases?: (saleBill: Bill, purchaseIds: string[]) => void;
   onClose: () => void;
   goLiveDate?: string;
 }
@@ -893,12 +908,35 @@ export const BillForm: React.FC<Props> = ({
   onOpenSecretVault,
   onAddParty,
   onSaveBill,
+  onSaveAndPrint,
+  onQuickLinkPurchases,
   onClose,
   goLiveDate,
 }) => {
   const effectiveGoLiveDate = goLiveDate || getStoredGoLiveDate();
   const initialRefBill = initialBillToEdit || initialBillToDuplicate;
   const isEditing = !!initialBillToEdit;
+
+  // 50/50 Split-Screen View Mode State (Defaults to Split View!)
+  const [billViewMode, setBillViewMode] = useState<BillEntryViewMode>('split');
+  const [salePaymentMode, setSalePaymentMode] = useState<'credit' | 'cash'>('credit');
+  const [linkPurchaseMode, setLinkPurchaseMode] = useState<'now' | 'later'>('now');
+  const [quickLinkPurchaseIds, setQuickLinkPurchaseIds] = useState<string[]>([]);
+  const printAfterSaveRef = React.useRef<boolean>(false);
+
+  const existingPurchaseBills = React.useMemo(
+    () =>
+      existingBills.filter(
+        (b) => !b.isHistorical && b.id !== initialBillToEdit?.id && (b.totalCostAmount || 0) > 0
+      ),
+    [existingBills, initialBillToEdit?.id]
+  );
+
+  const toggleQuickLinkPurchaseId = (purchaseId: string) => {
+    setQuickLinkPurchaseIds((prev) =>
+      prev.includes(purchaseId) ? prev.filter((id) => id !== purchaseId) : [...prev, purchaseId]
+    );
+  };
 
   // Catalog Picker Modal State
   const [isCatalogModalOpen, setIsCatalogModalOpen] = useState<boolean>(false);
@@ -918,29 +956,81 @@ export const BillForm: React.FC<Props> = ({
 
   const autoNumbers = calculateNextBillNumbers(existingBills);
   const seriesSnapshot = React.useMemo(() => getSeriesTrackerSnapshot(existingBills), [existingBills]);
+  const purchaseSeriesSnapshot = React.useMemo(() => getPurchaseSeriesTrackerSnapshot(existingBills), [existingBills]);
   const initialIsPurchaseOnly = Boolean(
     initialRefBill &&
       (initialRefBill.customerId === 'self_warehouse' ||
         ((initialRefBill.totalSaleAmount || 0) <= 0 && (initialRefBill.totalCostAmount || 0) > 0))
   );
 
-  // Default to Series 3 for every new sales bill
+  // When editing an existing bill, ALWAYS use its saved series. For new sales bills, default to Series 3.
   const initialSeries: BillSeriesId = initialRefBill
     ? getBillSeriesId(initialRefBill)
     : 'series_3';
 
+  const initialGstMeta = initialRefBill ? getEffectiveGstBreakdown(initialRefBill) : null;
+  const initialGstEnabled = initialRefBill
+    ? initialSeries === 'series_2'
+      ? false
+      : initialGstMeta!.gstEnabled
+    : initialSeries !== 'series_2';
+  const initialGstRate = initialRefBill
+    ? initialGstEnabled
+      ? initialGstMeta!.gstRate || 18
+      : 0
+    : initialGstEnabled
+    ? 18
+    : 0;
+  const initialSupplyType: TaxSupplyType = initialRefBill?.taxSupplyType === 'inter_state' ? 'inter_state' : 'intra_state';
+
+  // Independent Purchase / Manufacturer GST & Series state
+  const initialPurchaseSeries: BillSeriesId = initialRefBill
+    ? getPurchaseSeriesId(initialRefBill)
+    : 'series_1';
+  const initialPurchaseGstMeta = initialRefBill ? getEffectivePurchaseGstBreakdown(initialRefBill) : null;
+  const initialPurchaseGstEnabled = initialRefBill
+    ? initialPurchaseSeries === 'series_2'
+      ? false
+      : initialPurchaseGstMeta!.gstEnabled
+    : initialPurchaseSeries === 'series_1';
+  const initialPurchaseGstRate = initialRefBill
+    ? initialPurchaseGstEnabled
+      ? initialPurchaseGstMeta!.gstRate || 18
+      : 0
+    : initialPurchaseGstEnabled
+    ? 18
+    : 0;
+  const initialPurchaseSupplyType: TaxSupplyType =
+    initialRefBill?.purchaseTaxSupplyType === 'inter_state' ? 'inter_state' : 'intra_state';
+
   const [billSeries, setBillSeries] = useState<BillSeriesId>(initialSeries);
+  const [gstEnabled, setGstEnabled] = useState<boolean>(initialGstEnabled);
+  const [gstRatePercent, setGstRatePercent] = useState<number>(initialGstRate);
+  const lastPositiveGstRateRef = React.useRef<number>(initialGstRate > 0 ? initialGstRate : 18);
+  const [taxSupplyType, setTaxSupplyType] = useState<TaxSupplyType>(initialSupplyType);
   const [roundOff, setRoundOff] = useState<number>(initialRefBill?.roundOff || 0);
+
+  const [purchaseSeries, setPurchaseSeries] = useState<BillSeriesId>(initialPurchaseSeries);
+  const [purchaseGstEnabled, setPurchaseGstEnabled] = useState<boolean>(initialPurchaseGstEnabled);
+  const [purchaseGstRatePercent, setPurchaseGstRatePercent] = useState<number>(initialPurchaseGstRate);
+  const lastPositivePurchaseGstRateRef = React.useRef<number>(
+    initialPurchaseGstRate > 0 ? initialPurchaseGstRate : 18
+  );
+  const [purchaseTaxSupplyType, setPurchaseTaxSupplyType] = useState<TaxSupplyType>(initialPurchaseSupplyType);
+  const [vendorInvoiceNumber, setVendorInvoiceNumber] = useState<string>(
+    initialRefBill?.vendorInvoiceNumber || ''
+  );
+
   const isSubmittingRef = React.useRef(false);
 
   const [masterRefNo, setMasterRefNo] = useState(
     initialIsPurchaseOnly
-      ? initialRefBill?.billNumber || initialRefBill?.masterRefNo || ''
+      ? initialRefBill?.billNumber || initialRefBill?.masterRefNo || purchaseSeriesSnapshot[initialPurchaseSeries].nextAuto
       : initialRefBill?.masterRefNo || initialBillNumber || seriesSnapshot[initialSeries].nextAuto
   );
   const [billNumber, setBillNumber] = useState(
     initialIsPurchaseOnly
-      ? initialRefBill?.billNumber || ''
+      ? initialRefBill?.billNumber || purchaseSeriesSnapshot[initialPurchaseSeries].nextAuto
       : initialRefBill?.billNumber ||
         initialBillNumber ||
         seriesSnapshot[initialSeries].nextAuto
@@ -1005,16 +1095,51 @@ export const BillForm: React.FC<Props> = ({
       ? matchedCustomer.creditLimit.toString()
       : ''
   );
-  const [custTaxType, setCustTaxType] = useState<TaxType>(initialRefBill?.customerTaxType || 'gst');
+  const [custTaxType, setCustTaxType] = useState<TaxType>(
+    initialGstEnabled ? 'gst' : 'non_gst'
+  );
   const [autoEmailInvoice, setAutoEmailInvoice] = useState(() => isAutoEmailOnSaveEnabled());
 
-  // Keep active Invoice Series card, numbers, and dates synced whenever opening/switching an existing bill
+  // Keep active Invoice Series card, Sale GST AND Purchase GST/Series, numbers, and dates strictly synced when opening/switching an existing bill
   useEffect(() => {
     if (!initialBillToEdit) return;
     const syncedSeries = getBillSeriesId(initialBillToEdit);
+    const syncedGst = getEffectiveGstBreakdown(initialBillToEdit);
+    const resolvedEnabled = syncedSeries === 'series_2' ? false : syncedGst.gstEnabled;
+    const resolvedRate = resolvedEnabled ? (syncedGst.gstRate > 0 ? syncedGst.gstRate : 18) : 0;
+
     setBillSeries(syncedSeries);
+    setGstEnabled(resolvedEnabled);
+    setGstRatePercent(resolvedRate);
+    if (resolvedRate > 0) {
+      lastPositiveGstRateRef.current = resolvedRate;
+    }
+    setTaxSupplyType(initialBillToEdit.taxSupplyType === 'inter_state' ? 'inter_state' : 'intra_state');
     setRoundOff(initialBillToEdit.roundOff || 0);
-    setCustTaxType(syncedSeries === 'series_2' ? 'non_gst' : (initialBillToEdit.customerTaxType || 'gst'));
+    setCustTaxType(resolvedEnabled ? 'gst' : 'non_gst');
+
+    // Sync independent Purchase / Manufacturer GST & Series
+    const syncedPurchaseSeries = getPurchaseSeriesId(initialBillToEdit);
+    const syncedPurchaseGst = getEffectivePurchaseGstBreakdown(initialBillToEdit);
+    const resolvedPurchaseEnabled = syncedPurchaseSeries === 'series_2' ? false : syncedPurchaseGst.gstEnabled;
+    const resolvedPurchaseRate = resolvedPurchaseEnabled
+      ? syncedPurchaseGst.gstRate > 0
+        ? syncedPurchaseGst.gstRate
+        : 18
+      : 0;
+
+    setPurchaseSeries(syncedPurchaseSeries);
+    setPurchaseGstEnabled(resolvedPurchaseEnabled);
+    setPurchaseGstRatePercent(resolvedPurchaseRate);
+    if (resolvedPurchaseRate > 0) {
+      lastPositivePurchaseGstRateRef.current = resolvedPurchaseRate;
+    }
+    setPurchaseTaxSupplyType(
+      initialBillToEdit.purchaseTaxSupplyType === 'inter_state' ? 'inter_state' : 'intra_state'
+    );
+    setVendorInvoiceNumber(initialBillToEdit.vendorInvoiceNumber || '');
+    setMfgTaxType(resolvedPurchaseEnabled ? 'gst' : 'non_gst');
+
     const editIsPurchaseOnly =
       initialBillToEdit.customerId === 'self_warehouse' ||
       ((initialBillToEdit.totalSaleAmount || 0) <= 0 && (initialBillToEdit.totalCostAmount || 0) > 0);
@@ -1049,7 +1174,9 @@ export const BillForm: React.FC<Props> = ({
     initialRefBill?.manufacturerGstin || matchedMfg?.gstin || ''
   );
   const [mfgPhoneInput, setMfgPhoneInput] = useState(matchedMfg?.phone || '');
-  const [mfgTaxType, setMfgTaxType] = useState<TaxType>(initialRefBill?.manufacturerTaxType || 'gst');
+  const [mfgTaxType, setMfgTaxType] = useState<TaxType>(
+    initialPurchaseGstEnabled ? 'gst' : 'non_gst'
+  );
   const [mfgPaymentModeType, setMfgPaymentModeType] = useState<ManufacturerPaymentModeType>(
     initialRefBill?.manufacturerPaymentModeType ||
       matchedMfg?.paymentModeType ||
@@ -1416,7 +1543,7 @@ export const BillForm: React.FC<Props> = ({
       if (matchingParty.creditLimit !== undefined) {
         setCustCreditLimitInput(matchingParty.creditLimit.toString());
       }
-      if (matchingParty.taxPreference) {
+      if (!isEditing && matchingParty.taxPreference) {
         setCustTaxType(matchingParty.taxPreference);
       }
       
@@ -1808,16 +1935,26 @@ export const BillForm: React.FC<Props> = ({
     }
   };
 
-  // Compute Totals via SSOT billingMath module (including Stereo / Printing Die Cost & Sale Billing)
-  const isSeries2 = billSeries === 'series_2';
-  const effectiveCustTaxType: TaxType = isSeries2 ? 'non_gst' : custTaxType;
+  // Compute Totals via SSOT billingMath module — Sale GST & Purchase GST are 100% independent
+  const isSeries2 = billSeries === 'series_2' || !gstEnabled || gstRatePercent <= 0;
+  const effectiveCustTaxType: TaxType = isSeries2 ? 'non_gst' : 'gst';
+  const isPurchaseSeries2 = purchaseSeries === 'series_2' || !purchaseGstEnabled || purchaseGstRatePercent <= 0;
+  const effectiveMfgTaxType: TaxType = isPurchaseSeries2 ? 'non_gst' : 'gst';
+
   const computedTotals = computeBillTotals({
     items,
     stereoDyeSale,
     stereoDyeCost,
-    isSeries2,
+    isSeries2: billSeries === 'series_2',
+    gstEnabled,
+    gstRate: gstRatePercent,
+    taxSupplyType,
     customerTaxType: effectiveCustTaxType,
-    manufacturerTaxType: mfgTaxType,
+    isPurchaseSeries2: purchaseSeries === 'series_2',
+    purchaseGstEnabled,
+    purchaseGstRate: purchaseGstRatePercent,
+    purchaseTaxSupplyType,
+    manufacturerTaxType: effectiveMfgTaxType,
     roundOff,
   });
   const {
@@ -1825,8 +1962,19 @@ export const BillForm: React.FC<Props> = ({
     itemsCostTotal,
     subtotalSale,
     subtotalCost,
+    gstEnabled: effectiveGstEnabled,
+    gstRate: effectiveGstRate,
+    cgstAmount,
+    sgstAmount,
+    igstAmount,
     gstAmountSale,
+    purchaseGstEnabled: effectivePurchaseGstEnabled,
+    purchaseGstRate: effectivePurchaseGstRate,
+    purchaseCgstAmount,
+    purchaseSgstAmount,
+    purchaseIgstAmount,
     gstAmountCost,
+    itcEligible: effectiveItcEligible,
     roundOff: safeRoundOff,
     totalSaleAmount,
     totalCostAmount,
@@ -1834,24 +1982,160 @@ export const BillForm: React.FC<Props> = ({
     profitMarginPercent,
   } = computedTotals;
 
-  const activeSeriesNextAuto = seriesSnapshot[billSeries].nextAuto;
+  const isPurchaseOnlyMode = totalSaleAmount <= 0 && totalCostAmount > 0;
+  const activeSeriesNextAuto = isPurchaseOnlyMode
+    ? purchaseSeriesSnapshot[purchaseSeries].nextAuto
+    : seriesSnapshot[billSeries].nextAuto;
   const isDuplicateInSeries = React.useMemo(
     () =>
-      !(totalSaleAmount <= 0 && totalCostAmount > 0) &&
-      checkSeriesDuplicate(billSeries, billNumber, existingBills, initialBillToEdit?.id),
-    [billSeries, billNumber, existingBills, initialBillToEdit?.id, totalSaleAmount, totalCostAmount]
+      isPurchaseOnlyMode
+        ? checkPurchaseSeriesDuplicate(purchaseSeries, billNumber, existingBills, initialBillToEdit?.id)
+        : checkSeriesDuplicate(billSeries, billNumber, existingBills, initialBillToEdit?.id),
+    [billSeries, purchaseSeries, billNumber, existingBills, initialBillToEdit?.id, isPurchaseOnlyMode]
   );
+
+  // Bidirectional SALE GST <-> Series Auto-Routing handlers
+  const handleToggleGst = (nextEnabled: boolean) => {
+    if (nextEnabled) {
+      const restoredRate = lastPositiveGstRateRef.current > 0 ? lastPositiveGstRateRef.current : 18;
+      setGstEnabled(true);
+      setGstRatePercent(restoredRate);
+      setCustTaxType('gst');
+      setBillSeries('series_1');
+      if (!isPurchaseOnlyMode && !isEditing) {
+        const nextNo = seriesSnapshot.series_1.nextAuto;
+        setBillNumber(nextNo);
+        setMasterRefNo(nextNo);
+      }
+    } else {
+      if (gstRatePercent > 0) {
+        lastPositiveGstRateRef.current = gstRatePercent;
+      }
+      setGstEnabled(false);
+      setGstRatePercent(0);
+      setCustTaxType('non_gst');
+      setBillSeries('series_2');
+      if (!isPurchaseOnlyMode && !isEditing) {
+        const nextNo = seriesSnapshot.series_2.nextAuto;
+        setBillNumber(nextNo);
+        setMasterRefNo(nextNo);
+      }
+    }
+  };
+
+  const handleChangeGstRate = (nextRate: number) => {
+    if (nextRate <= 0) {
+      handleToggleGst(false);
+      return;
+    }
+    lastPositiveGstRateRef.current = nextRate;
+    setGstRatePercent(nextRate);
+    setGstEnabled(true);
+    setCustTaxType('gst');
+    if (billSeries === 'series_2') {
+      setBillSeries('series_1');
+      if (!isPurchaseOnlyMode && !isEditing) {
+        const nextNo = seriesSnapshot.series_1.nextAuto;
+        setBillNumber(nextNo);
+        setMasterRefNo(nextNo);
+      }
+    }
+  };
 
   const handleSelectSeries = (nextSeries: BillSeriesId) => {
     setBillSeries(nextSeries);
     if (nextSeries === 'series_1') {
+      const restoredRate = lastPositiveGstRateRef.current > 0 ? lastPositiveGstRateRef.current : 18;
+      setGstEnabled(true);
+      setGstRatePercent(restoredRate);
       setCustTaxType('gst');
     } else if (nextSeries === 'series_2') {
+      if (gstRatePercent > 0) {
+        lastPositiveGstRateRef.current = gstRatePercent;
+      }
+      setGstEnabled(false);
+      setGstRatePercent(0);
       setCustTaxType('non_gst');
     }
-    const isPurchaseMode = totalSaleAmount <= 0 && totalCostAmount > 0;
-    if (!isPurchaseMode && !isEditing) {
+    if (!isPurchaseOnlyMode && !isEditing) {
       const nextNo = seriesSnapshot[nextSeries].nextAuto;
+      setBillNumber(nextNo);
+      setMasterRefNo(nextNo);
+    }
+  };
+
+  // Bidirectional PURCHASE / MANUFACTURER GST <-> Series Auto-Routing handlers (independent of Sale)
+  const handleTogglePurchaseGst = (nextEnabled: boolean) => {
+    if (nextEnabled) {
+      const restoredRate =
+        lastPositivePurchaseGstRateRef.current > 0 ? lastPositivePurchaseGstRateRef.current : 18;
+      setPurchaseGstEnabled(true);
+      setPurchaseGstRatePercent(restoredRate);
+      setMfgTaxType('gst');
+      setPurchaseSeries('series_1');
+      if (isPurchaseOnlyMode && !isEditing) {
+        const nextNo = purchaseSeriesSnapshot.series_1.nextAuto;
+        setBillNumber(nextNo);
+        setMasterRefNo(nextNo);
+      }
+    } else {
+      if (purchaseGstRatePercent > 0) {
+        lastPositivePurchaseGstRateRef.current = purchaseGstRatePercent;
+      }
+      setPurchaseGstEnabled(false);
+      setPurchaseGstRatePercent(0);
+      setMfgTaxType('non_gst');
+      setPurchaseSeries('series_2');
+      if (isPurchaseOnlyMode && !isEditing) {
+        const nextNo = purchaseSeriesSnapshot.series_2.nextAuto;
+        setBillNumber(nextNo);
+        setMasterRefNo(nextNo);
+      }
+    }
+  };
+
+  const handleChangePurchaseGstRate = (nextRate: number) => {
+    if (nextRate <= 0) {
+      handleTogglePurchaseGst(false);
+      return;
+    }
+    lastPositivePurchaseGstRateRef.current = nextRate;
+    setPurchaseGstRatePercent(nextRate);
+    setPurchaseGstEnabled(true);
+    setMfgTaxType('gst');
+    if (purchaseSeries === 'series_2') {
+      setPurchaseSeries('series_1');
+      if (isPurchaseOnlyMode && !isEditing) {
+        const nextNo = purchaseSeriesSnapshot.series_1.nextAuto;
+        setBillNumber(nextNo);
+        setMasterRefNo(nextNo);
+      }
+    }
+  };
+
+  const handleSelectPurchaseSeries = (nextSeries: BillSeriesId) => {
+    setPurchaseSeries(nextSeries);
+    if (nextSeries === 'series_1') {
+      const restoredRate =
+        lastPositivePurchaseGstRateRef.current > 0 ? lastPositivePurchaseGstRateRef.current : 18;
+      setPurchaseGstEnabled(true);
+      setPurchaseGstRatePercent(restoredRate);
+      setMfgTaxType('gst');
+    } else if (nextSeries === 'series_2') {
+      if (purchaseGstRatePercent > 0) {
+        lastPositivePurchaseGstRateRef.current = purchaseGstRatePercent;
+      }
+      setPurchaseGstEnabled(false);
+      setPurchaseGstRatePercent(0);
+      setMfgTaxType('non_gst');
+    } else {
+      // Series 3: Default / Draft — manual GST toggle (0% default)
+      setPurchaseGstEnabled(false);
+      setPurchaseGstRatePercent(0);
+      setMfgTaxType('non_gst');
+    }
+    if (isPurchaseOnlyMode && !isEditing) {
+      const nextNo = purchaseSeriesSnapshot[nextSeries].nextAuto;
       setBillNumber(nextNo);
       setMasterRefNo(nextNo);
     }
@@ -1990,7 +2274,7 @@ export const BillForm: React.FC<Props> = ({
       manufacturerShortName: mfgShortName,
       manufacturerCity: mfgCity,
       manufacturerGstin: mfgGstinInput.trim().toUpperCase() || undefined,
-      manufacturerTaxType: mfgTaxType,
+      manufacturerTaxType: effectiveMfgTaxType,
       manufacturerPaymentModeType: mfgPaymentModeType,
       manufacturerBankAccount: mfgBankAccountInput.trim() || undefined,
       manufacturerIfscCode: mfgIfscInput.trim().toUpperCase() || undefined,
@@ -2000,13 +2284,29 @@ export const BillForm: React.FC<Props> = ({
         description: i.description.trim() || 'Packaging Material Item',
       })),
       subtotalSale,
-      gstAmountSale: isSeries2 ? 0 : gstAmountSale,
+      gstAmountSale: effectiveGstEnabled ? gstAmountSale : 0,
+      gstEnabled: effectiveGstEnabled,
+      gstRate: effectiveGstEnabled ? effectiveGstRate : 0,
+      taxSupplyType,
+      cgstAmount: effectiveGstEnabled ? cgstAmount : 0,
+      sgstAmount: effectiveGstEnabled ? sgstAmount : 0,
+      igstAmount: effectiveGstEnabled ? igstAmount : 0,
       totalSaleAmount,
       roundOff: safeRoundOff !== 0 ? safeRoundOff : undefined,
-      billSeries: isPurchaseOnly ? (isSeries2 ? 'series_2' : 'series_1') : billSeries,
-      isNonGstVault: isSeries2 || (isPurchaseOnly && mfgTaxType === 'non_gst') || effectiveCustTaxType === 'non_gst',
+      billSeries: isPurchaseOnly ? purchaseSeries : billSeries,
+      isNonGstVault: isPurchaseOnly ? !effectivePurchaseGstEnabled : !effectiveGstEnabled,
+      // Independent Purchase / Manufacturer GST & Series metadata
+      purchaseSeries,
+      vendorInvoiceNumber: vendorInvoiceNumber.trim() || undefined,
+      purchaseGstEnabled: effectivePurchaseGstEnabled,
+      purchaseGstRate: effectivePurchaseGstEnabled ? effectivePurchaseGstRate : 0,
+      purchaseTaxSupplyType,
+      purchaseCgstAmount: effectivePurchaseGstEnabled ? purchaseCgstAmount : 0,
+      purchaseSgstAmount: effectivePurchaseGstEnabled ? purchaseSgstAmount : 0,
+      purchaseIgstAmount: effectivePurchaseGstEnabled ? purchaseIgstAmount : 0,
+      itcEligible: effectiveItcEligible,
       subtotalCost,
-      gstAmountCost: isSeries2 ? 0 : gstAmountCost,
+      gstAmountCost: effectivePurchaseGstEnabled ? gstAmountCost : 0,
       totalCostAmount,
       netProfit,
       profitMarginPercent,
@@ -2143,14 +2443,27 @@ export const BillForm: React.FC<Props> = ({
     if (custCity) rememberCity(custCity);
     if (mfgCity) rememberCity(mfgCity);
 
-    // Update live 3-series sequence counter (auto-continues from manual overrides like 142 -> 143)
-    if (!isPurchaseOnly) {
+    // Update live 3-series sequence counter (Sales vs Purchase independently)
+    if (isPurchaseOnly) {
+      recordManualPurchaseSeriesNumber(purchaseSeries, savedBillObj.billNumber);
+    } else {
       recordManualSeriesNumber(billSeries, savedBillObj.billNumber);
     }
 
     isSubmittingRef.current = true;
     try {
-      onSaveBill(savedBillObj);
+      const shouldPrint = printAfterSaveRef.current;
+      printAfterSaveRef.current = false;
+
+      if (shouldPrint && onSaveAndPrint) {
+        onSaveAndPrint(savedBillObj);
+      } else {
+        onSaveBill(savedBillObj);
+      }
+
+      if (!isPurchaseOnly && linkPurchaseMode === 'later' && quickLinkPurchaseIds.length > 0 && onQuickLinkPurchases) {
+        onQuickLinkPurchases(savedBillObj, quickLinkPurchaseIds);
+      }
 
       // Automatically email PDF invoice to customer if enabled
       if (autoEmailInvoice && savedBillObj.customerEmail && savedBillObj.customerEmail.includes('@')) {
@@ -2186,7 +2499,9 @@ export const BillForm: React.FC<Props> = ({
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.95, y: 15 }}
         transition={{ duration: 0.25, ease: 'easeOut' }}
-        className="bg-[#FAF8F5] rounded-2xl shadow-2xl max-w-4xl w-full p-6 text-stone-800 border border-[#DFD8CC] mb-8"
+        className={`bg-[#FAF8F5] rounded-2xl shadow-2xl w-full p-4 sm:p-5 text-stone-800 border border-[#DFD8CC] mb-8 transition-all ${
+          billViewMode === 'split' ? 'max-w-[1440px]' : 'max-w-5xl'
+        }`}
       >
         {/* Header */}
         <div className="flex items-center justify-between pb-4 border-b border-[#DFD8CC]">
@@ -2242,8 +2557,39 @@ export const BillForm: React.FC<Props> = ({
           </div>
         </div>
 
+        {/* Top Split / Sale Only / Purchase Only View Toggle Bar */}
+        <div className="pt-3 pb-1 flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-1 p-1 bg-stone-200/80 border border-[#DFD8CC] rounded-xl">
+            {(
+              [
+                { id: 'split', label: 'Split View (50/50)' },
+                { id: 'sale_only', label: 'Sale Only' },
+                { id: 'purchase_only', label: 'Purchase Only' },
+                { id: 'classic', label: 'Classic Full (Attachments / AI)' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setBillViewMode(opt.id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                  billViewMode === opt.id
+                    ? 'bg-[#243333] text-white shadow-xs'
+                    : 'text-stone-700 hover:bg-white/80'
+                }`}
+              >
+                {opt.id === 'split' && <Columns2 className="w-3.5 h-3.5" />}
+                <span>{opt.label}</span>
+              </button>
+            ))}
+          </div>
+          <span className="text-[11px] font-mono text-stone-500 whitespace-nowrap">
+            Shortcuts: <strong className="text-stone-800">Tab</strong> next cell · <strong className="text-stone-800">Esc</strong> close
+          </span>
+        </div>
+
         {/* Form */}
-        <form onSubmit={handleSubmit} className="py-4 space-y-6">
+        <form onSubmit={handleSubmit} className="py-3 space-y-4">
           {/* Draft Restoration Offer Banner */}
           {hasDraftAvailable && (
             <div className="bg-amber-50 border border-amber-200 text-amber-900 p-3.5 rounded-xl flex items-center justify-between gap-3 text-xs shadow-2xs">
@@ -2280,6 +2626,100 @@ export const BillForm: React.FC<Props> = ({
               </div>
             </div>
           )}
+
+          {billViewMode !== 'classic' && (
+            <SplitBillEntryWorkspace
+              viewMode={billViewMode}
+              billSeries={billSeries}
+              seriesSnapshot={seriesSnapshot}
+              onSelectSeries={handleSelectSeries}
+              billNumber={billNumber}
+              onChangeBillNumber={(val) => {
+                setBillNumber(val);
+                if (!isPurchaseOnlyMode) setMasterRefNo(val);
+              }}
+              dateDisplay={dateDisplay}
+              onChangeDateDisplay={(raw) => {
+                setDateDisplay(raw);
+                const iso = parseDDMMYYYYToIso(raw);
+                if (iso) {
+                  setDate(iso);
+                  setIsHistorical(isDateBeforeGoLive(iso, effectiveGoLiveDate));
+                }
+              }}
+              onBlurDateDisplay={() => {
+                const iso = parseDDMMYYYYToIso(dateDisplay);
+                setDateDisplay(formatDateDDMMYYYY(iso || date));
+              }}
+              customers={customers}
+              custMode={custMode}
+              setCustMode={setCustMode}
+              selectedCustId={selectedCustId}
+              setSelectedCustId={setSelectedCustId}
+              customCustName={customCustName}
+              setCustomCustName={setCustomCustName}
+              salePaymentMode={salePaymentMode}
+              setSalePaymentMode={(m) => {
+                setSalePaymentMode(m);
+                if (m === 'cash' && totalSaleAmount > 0) {
+                  setCustAdvance(totalSaleAmount);
+                } else if (m === 'credit' && !isEditing) {
+                  setCustAdvance(0);
+                }
+              }}
+              gstEnabled={effectiveGstEnabled}
+              gstRatePercent={effectiveGstRate}
+              taxSupplyType={taxSupplyType}
+              onToggleGst={handleToggleGst}
+              onChangeGstRate={handleChangeGstRate}
+              onChangeTaxSupplyType={setTaxSupplyType}
+              subtotalSale={subtotalSale}
+              cgstAmount={cgstAmount}
+              sgstAmount={sgstAmount}
+              igstAmount={igstAmount}
+              gstAmountSale={gstAmountSale}
+              roundOff={safeRoundOff}
+              setRoundOff={setRoundOff}
+              totalSaleAmount={totalSaleAmount}
+              linkPurchaseMode={linkPurchaseMode}
+              setLinkPurchaseMode={setLinkPurchaseMode}
+              purchaseSeries={purchaseSeries}
+              purchaseSeriesSnapshot={purchaseSeriesSnapshot}
+              onSelectPurchaseSeries={handleSelectPurchaseSeries}
+              vendorInvoiceNumber={vendorInvoiceNumber}
+              setVendorInvoiceNumber={setVendorInvoiceNumber}
+              manufacturers={manufacturers}
+              mfgMode={mfgMode}
+              setMfgMode={setMfgMode}
+              selectedMfgId={selectedMfgId}
+              setSelectedMfgId={setSelectedMfgId}
+              customMfgName={customMfgName}
+              setCustomMfgName={setCustomMfgName}
+              purchaseGstEnabled={effectivePurchaseGstEnabled}
+              purchaseGstRatePercent={effectivePurchaseGstRate}
+              purchaseTaxSupplyType={purchaseTaxSupplyType}
+              onTogglePurchaseGst={handleTogglePurchaseGst}
+              onChangePurchaseGstRate={handleChangePurchaseGstRate}
+              onChangePurchaseTaxSupplyType={setPurchaseTaxSupplyType}
+              itcEligible={effectiveItcEligible}
+              subtotalCost={subtotalCost}
+              purchaseCgstAmount={purchaseCgstAmount}
+              purchaseSgstAmount={purchaseSgstAmount}
+              purchaseIgstAmount={purchaseIgstAmount}
+              gstAmountCost={gstAmountCost}
+              totalCostAmount={totalCostAmount}
+              items={items}
+              updateItem={updateItem}
+              addItem={addItem}
+              removeItem={removeItem}
+              existingPurchaseBills={existingPurchaseBills}
+              quickLinkPurchaseIds={quickLinkPurchaseIds}
+              onToggleQuickLinkPurchaseId={toggleQuickLinkPurchaseId}
+            />
+          )}
+
+          {billViewMode === 'classic' && (
+          <>
           {/* Group 0: Invoice Reference & Logistics Card Section */}
           <div className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-2xs space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-200/80">
@@ -2312,8 +2752,46 @@ export const BillForm: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* 3-Series Selector Bar (Sales Bills — Default Series 3) */}
-            {!(totalSaleAmount <= 0 && totalCostAmount > 0) && (
+            {/* 3-Series Selector Bar (Sales Series OR Purchase Series) */}
+            {isPurchaseOnlyMode ? (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {(['series_1', 'series_2', 'series_3'] as BillSeriesId[]).map((sId) => {
+                  const meta = PURCHASE_SERIES_META[sId];
+                  const active = purchaseSeries === sId;
+                  const nextNo = purchaseSeriesSnapshot[sId].nextAuto;
+                  const colorCls =
+                    sId === 'series_1'
+                      ? active
+                        ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
+                        : 'bg-emerald-50/60 text-emerald-900 border-emerald-200 hover:bg-emerald-50'
+                      : sId === 'series_2'
+                      ? active
+                        ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                        : 'bg-amber-50/60 text-amber-900 border-amber-200 hover:bg-amber-50'
+                      : active
+                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                      : 'bg-indigo-50/60 text-indigo-900 border-indigo-200 hover:bg-indigo-50';
+                  return (
+                    <button
+                      key={`pur-${sId}`}
+                      type="button"
+                      onClick={() => handleSelectPurchaseSeries(sId)}
+                      className={`px-3 py-2 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between gap-2 ${colorCls}`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-black truncate">{meta.label}</div>
+                        <div className={`text-[10px] font-medium truncate ${active ? 'text-white/85' : 'text-slate-500'}`}>
+                          {meta.itcLabel}
+                        </div>
+                      </div>
+                      <span className={`text-[10px] font-mono font-black px-1.5 py-0.5 rounded shrink-0 ${active ? 'bg-black/20 text-white' : 'bg-white text-slate-800 border border-slate-200'}`}>
+                        {nextNo}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 {(['series_1', 'series_2', 'series_3'] as BillSeriesId[]).map((sId) => {
                   const meta = SERIES_META[sId];
@@ -2703,14 +3181,17 @@ export const BillForm: React.FC<Props> = ({
               custGstinInput={custGstinInput}
               custMode={custMode}
               custName={custName}
-              custTaxType={custTaxType}
+              custTaxType={effectiveCustTaxType}
               custWhatsappInput={custWhatsappInput}
               customCustName={customCustName}
               customMfgName={customMfgName}
               customerAutofillFeedback={customerAutofillFeedback}
               customers={customers}
+              gstEnabled={effectiveGstEnabled}
+              gstRatePercent={effectiveGstRate}
               initialBillNumber={initialBillNumber}
               isCreditLimitExceeded={isCreditLimitExceeded}
+              isEditing={isEditing}
               isNonGstUnlocked={isNonGstUnlocked}
               manufacturers={manufacturers}
               mfgBankAccountInput={mfgBankAccountInput}
@@ -2722,11 +3203,22 @@ export const BillForm: React.FC<Props> = ({
               mfgPhoneInput={mfgPhoneInput}
               mfgQrDetailInput={mfgQrDetailInput}
               mfgShortNameInput={mfgShortNameInput}
-              mfgTaxType={mfgTaxType}
+              mfgTaxType={effectiveMfgTaxType}
+              onChangePurchaseGstRate={handleChangePurchaseGstRate}
+              onChangePurchaseTaxSupplyType={setPurchaseTaxSupplyType}
+              onSelectPurchaseSeries={handleSelectPurchaseSeries}
+              onToggleGst={handleToggleGst}
+              onTogglePurchaseGst={handleTogglePurchaseGst}
               projectedCustomerBalance={projectedCustomerBalance}
+              purchaseGstEnabled={effectivePurchaseGstEnabled}
+              purchaseGstRatePercent={effectivePurchaseGstRate}
+              purchaseSeries={purchaseSeries}
+              purchaseSeriesSnapshot={purchaseSeriesSnapshot}
+              purchaseTaxSupplyType={purchaseTaxSupplyType}
               savedCityOptions={savedCityOptions}
               selectedCustId={selectedCustId}
               selectedMfgId={selectedMfgId}
+              seriesSnapshot={seriesSnapshot}
               setBillNumber={setBillNumber}
               setCustAddressInput={setCustAddressInput}
               setCustCityInput={setCustCityInput}
@@ -2751,6 +3243,9 @@ export const BillForm: React.FC<Props> = ({
               setMfgTaxType={setMfgTaxType}
               setSelectedCustId={setSelectedCustId}
               setSelectedMfgId={setSelectedMfgId}
+              setVendorInvoiceNumber={setVendorInvoiceNumber}
+              taxSupplyType={taxSupplyType}
+              vendorInvoiceNumber={vendorInvoiceNumber}
             />
 
           {/* Group 2: Billing Items Card Section */}
@@ -2775,21 +3270,41 @@ export const BillForm: React.FC<Props> = ({
               attachmentInputRef={attachmentInputRef}
               attachments={attachments}
               billSeries={billSeries}
+              cgstAmount={cgstAmount}
               creditLimitExceededBy={creditLimitExceededBy}
               custAdvance={custAdvance}
               custName={custName}
               formatFileSize={formatFileSize}
+              gstAmountCost={gstAmountCost}
+              gstAmountSale={gstAmountSale}
+              gstEnabled={effectiveGstEnabled}
+              gstRatePercent={effectiveGstRate}
               handleAttachmentFiles={handleAttachmentFiles}
+              igstAmount={igstAmount}
               isCreditLimitExceeded={isCreditLimitExceeded}
               isDraggingAttachments={isDraggingAttachments}
               isPdfAttachment={isPdfAttachment}
+              itcEligible={effectiveItcEligible}
               mfgAdvance={mfgAdvance}
               netProfit={netProfit}
               notes={notes}
+              onChangeGstRate={handleChangeGstRate}
+              onChangePurchaseGstRate={handleChangePurchaseGstRate}
+              onChangePurchaseTaxSupplyType={setPurchaseTaxSupplyType}
+              onChangeTaxSupplyType={setTaxSupplyType}
+              onToggleGst={handleToggleGst}
+              onTogglePurchaseGst={handleTogglePurchaseGst}
               orderStatus={orderStatus}
               profitMarginPercent={profitMarginPercent}
               projectedCustomerBalance={projectedCustomerBalance}
-              roundOff={roundOff}
+              purchaseCgstAmount={purchaseCgstAmount}
+              purchaseGstEnabled={effectivePurchaseGstEnabled}
+              purchaseGstRatePercent={effectivePurchaseGstRate}
+              purchaseIgstAmount={purchaseIgstAmount}
+              purchaseSeries={purchaseSeries}
+              purchaseSgstAmount={purchaseSgstAmount}
+              purchaseTaxSupplyType={purchaseTaxSupplyType}
+              roundOff={safeRoundOff}
               setAttachmentError={setAttachmentError}
               setAttachments={setAttachments}
               setCustAdvance={setCustAdvance}
@@ -2800,73 +3315,80 @@ export const BillForm: React.FC<Props> = ({
               setOrderStatus={setOrderStatus}
               setRoundOff={setRoundOff}
               setViewingAttachment={setViewingAttachment}
+              sgstAmount={sgstAmount}
               subtotalCost={subtotalCost}
               subtotalSale={subtotalSale}
+              taxSupplyType={taxSupplyType}
               totalCostAmount={totalCostAmount}
               totalSaleAmount={totalSaleAmount}
             />
+          </>
+          )}
 
-          {/* Footer Save & Actions */}
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100">
-            <div className="flex flex-wrap items-center gap-3">
-              {!isEditing && (
-                <button
-                  type="button"
-                  id="clear-bill-form-btn-footer"
-                  onClick={handleClearForm}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-bold bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-700 border border-slate-200 hover:border-rose-300 rounded-xl transition-all cursor-pointer shadow-2xs"
-                  title="Reset all form inputs for a new entry"
+          {/* Sticky Bottom P&L Strip (Always Visible) */}
+          <div className="sticky bottom-0 z-20 -mx-4 sm:-mx-5 -mb-4 sm:-mb-5 mt-2 px-4 sm:px-5 py-3 bg-[#1E2929] text-white border-t border-[#C87D4B]/40 rounded-b-2xl flex flex-wrap items-center justify-between gap-3 shadow-lg">
+            <div className="flex items-center gap-4 sm:gap-6 flex-wrap text-xs">
+              <div>
+                <div className="text-[10px] uppercase tracking-wider text-white/60 font-semibold whitespace-nowrap">
+                  Sale (Excl. GST)
+                </div>
+                <div className="font-mono font-bold text-sm tabular-nums text-white whitespace-nowrap">
+                  {formatCurrency(subtotalSale)}
+                </div>
+              </div>
+              <div className="h-7 w-px bg-white/15 hidden sm:block" />
+              <div>
+                <div className="text-[10px] uppercase tracking-wider text-white/60 font-semibold whitespace-nowrap">
+                  Purchase (Excl. GST)
+                </div>
+                <div className="font-mono font-bold text-sm tabular-nums text-amber-200 whitespace-nowrap">
+                  {formatCurrency(subtotalCost)}
+                </div>
+              </div>
+              <div className="h-7 w-px bg-white/15 hidden sm:block" />
+              <div>
+                <div className="text-[10px] uppercase tracking-wider text-emerald-300 font-semibold whitespace-nowrap">
+                  Net Profit (Pre-GST)
+                </div>
+                <div
+                  className={`font-mono font-black text-sm tabular-nums whitespace-nowrap ${
+                    netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
                 >
-                  <RotateCcw className="w-4 h-4 text-slate-400" />
-                  <span>Clear Form</span>
-                </button>
-              )}
-
-              {/* Auto-Email Invoice on Save Toggle */}
-              <div className="flex items-center gap-2 px-3 py-1.5 bg-indigo-50/70 border border-indigo-200/80 rounded-xl shadow-2xs">
-                <input
-                  type="checkbox"
-                  id="auto-email-invoice-checkbox"
-                  checked={autoEmailInvoice}
-                  onChange={(e) => {
-                    setAutoEmailInvoice(e.target.checked);
-                    setAutoEmailOnSaveEnabled(e.target.checked);
-                  }}
-                  className="w-4 h-4 text-indigo-600 rounded focus:ring-indigo-500 border-slate-300 cursor-pointer"
-                />
-                <label
-                  htmlFor="auto-email-invoice-checkbox"
-                  className="text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer select-none"
-                >
-                  <Mail className="w-3.5 h-3.5 text-indigo-600" />
-                  <span>Auto-email PDF on save</span>
-                  {custEmailInput.trim() ? (
-                    <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100/80 px-1.5 py-0.5 rounded border border-emerald-200">
-                      {custEmailInput.trim()}
-                    </span>
-                  ) : (
-                    <span className="text-[10px] text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">
-                      No email
-                    </span>
-                  )}
-                </label>
+                  {formatCurrency(netProfit)} ({profitMarginPercent.toFixed(2)}%)
+                </div>
               </div>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
                 onClick={onClose}
-                className="px-5 py-2 text-sm font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl transition-colors cursor-pointer"
+                className="px-3.5 py-2 text-xs font-semibold bg-white/10 hover:bg-white/20 text-white rounded-xl transition-colors cursor-pointer whitespace-nowrap"
               >
-                Cancel
+                Cancel (Esc)
               </button>
               <button
                 type="submit"
                 id="save-bill-record-btn"
-                className="inline-flex items-center gap-2 px-6 py-2 text-sm font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl transition-colors shadow-md cursor-pointer"
+                onClick={() => {
+                  printAfterSaveRef.current = false;
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-black bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl transition-colors shadow-sm cursor-pointer whitespace-nowrap"
               >
-                <Save className="w-4 h-4" /> {isEditing ? 'Save & Update Bill' : 'Save Bill Record'}
+                <Save className="w-3.5 h-3.5" />
+                <span>{isEditing ? 'Save Update' : 'Save'}</span>
+              </button>
+              <button
+                type="submit"
+                id="save-and-print-bill-btn"
+                onClick={() => {
+                  printAfterSaveRef.current = true;
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-black bg-[#C87D4B] hover:bg-[#b56d3d] text-white rounded-xl transition-colors shadow-sm cursor-pointer whitespace-nowrap"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Save &amp; Print</span>
               </button>
             </div>
           </div>

@@ -1,6 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { AnimatePresence } from 'motion/react';
-import { Bill, Party, CustomerPayment, ManufacturerPayment, InventoryItem, InventoryMovement, Expense, FixedDeposit, DeliveryChallan, CreditDebitNote, RecurringBill, RecurringFrequency, CatalogProduct, QueuedWhatsAppReminder } from './types';
+import { Bill, Party, CustomerPayment, ManufacturerPayment, InventoryItem, InventoryMovement, Expense, FixedDeposit, DeliveryChallan, CreditDebitNote, RecurringBill, RecurringFrequency, CatalogProduct, QueuedWhatsAppReminder, SalePurchaseLink } from './types';
+import {
+  loadSalePurchaseLinks,
+  saveSalePurchaseLinks,
+  upsertSalePurchaseLink,
+  removeSalePurchaseLink,
+  createSalePurchaseLink,
+  getBillPreGstSale,
+  getBillPreGstPurchase,
+  SALE_PURCHASE_LINKS_KEY,
+} from './utils/salePurchaseLinks';
+import { SalePurchaseLinkingHub } from './components/SalePurchaseLinkingHub';
 import { encryptVaultData, decryptVaultData } from './utils/vaultCrypto';
 import { Navbar, ActiveTab } from './components/Navbar';
 import { Sidebar } from './components/Sidebar';
@@ -203,6 +214,18 @@ export default function App() {
     }
     return [];
   });
+
+  const [salePurchaseLinks, setSalePurchaseLinks] = useState<SalePurchaseLink[]>(() =>
+    loadSalePurchaseLinks()
+  );
+
+  const handleUpsertSalePurchaseLink = (nextLink: SalePurchaseLink) => {
+    setSalePurchaseLinks((prev) => upsertSalePurchaseLink(prev, nextLink));
+  };
+
+  const handleRemoveSalePurchaseLink = (linkId: string) => {
+    setSalePurchaseLinks((prev) => removeSalePurchaseLink(prev, linkId));
+  };
 
   const [inventory, setInventory] = useState<InventoryItem[]>(() => {
     const saved = localStorage.getItem('jainam_inventory_data');
@@ -1750,6 +1773,7 @@ export default function App() {
     setCreditDebitNotes([]);
     setRecurringBills([]);
     setWhatsappRemindersQueue([]);
+    setSalePurchaseLinks([]);
     setNextBillSeq(1);
     localStorage.setItem('jainam_bills_data', JSON.stringify([]));
     localStorage.setItem('jainam_parties_data', JSON.stringify([]));
@@ -1761,6 +1785,7 @@ export default function App() {
     localStorage.setItem('jainam_delivery_challans', JSON.stringify([]));
     localStorage.setItem('jainam_credit_debit_notes', JSON.stringify([]));
     localStorage.setItem('jainam_recurring_bills', JSON.stringify([]));
+    localStorage.setItem(SALE_PURCHASE_LINKS_KEY, JSON.stringify([]));
     localStorage.setItem('whatsapp_reminders_queue', JSON.stringify([]));
     localStorage.setItem('jainam_next_bill_seq', '1');
     localStorage.removeItem('jainam_bank_posted_keys');
@@ -2043,31 +2068,77 @@ export default function App() {
             )}
 
             {activeTab === 'bills' && (
-              <BillsList
+              visibleBills.length === 0 ? (
+                <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-4">
+                  <div className="space-y-1">
+                    <h2 className="text-lg font-bold text-slate-900">No invoices yet</h2>
+                    <p className="text-sm text-slate-500">
+                      No invoices yet — Create your first bill or Restore from Backup
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-center gap-3 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBillToDuplicate(null);
+                        setBillToEdit(null);
+                        setIsNewBillOpen(true);
+                      }}
+                      className="px-4 py-2 text-xs font-bold bg-[#243333] hover:bg-[#182222] text-white rounded-xl cursor-pointer transition-colors"
+                    >
+                      + Create First Bill
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsBackupSettingsOpen(true)}
+                      className="px-4 py-2 text-xs font-bold bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-xl cursor-pointer transition-colors"
+                    >
+                      Restore from Backup
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <BillsList
+                  bills={visibleBills}
+                  parties={visibleParties}
+                  isNonGstUnlocked={isNonGstUnlocked}
+                  globalSearchQuery={globalSearchQuery}
+                  onClearGlobalSearch={() => setGlobalSearchQuery('')}
+                  onSelectBill={(b) => setSelectedBill(b)}
+                  onNewBill={() => {
+                    setBillToDuplicate(null);
+                    setBillToEdit(null);
+                    setIsNewBillOpen(true);
+                  }}
+                  onEditBill={handleEditBill}
+                  onDuplicateBill={(b) => {
+                    setBillToEdit(null);
+                    setBillToDuplicate(b);
+                    setIsNewBillOpen(true);
+                  }}
+                  onDeleteBill={handleDeleteBill}
+                  onBulkMarkAsPaid={handleBulkMarkAsPaid}
+                  onBulkDeleteBills={handleBulkDeleteBills}
+                  onOpenBulkWhatsApp={handleOpenBulkWhatsApp}
+                  onOpenRecentActions={() => setIsRecentActionsOpen(true)}
+                  onAddCustomerPayment={handleAddCustomerPayment}
+                  onNotify={(msg) => notifyChangesSaved(msg)}
+                />
+              )
+            )}
+
+            {activeTab === 'bill-linking' && (
+              <SalePurchaseLinkingHub
                 bills={visibleBills}
-                parties={visibleParties}
-                isNonGstUnlocked={isNonGstUnlocked}
-                globalSearchQuery={globalSearchQuery}
-                onClearGlobalSearch={() => setGlobalSearchQuery('')}
-                onSelectBill={(b) => setSelectedBill(b)}
-                onNewBill={() => {
+                links={salePurchaseLinks}
+                onUpsertLink={handleUpsertSalePurchaseLink}
+                onRemoveLink={handleRemoveSalePurchaseLink}
+                onCreateBill={() => {
                   setBillToDuplicate(null);
                   setBillToEdit(null);
                   setIsNewBillOpen(true);
                 }}
-                onEditBill={handleEditBill}
-                onDuplicateBill={(b) => {
-                  setBillToEdit(null);
-                  setBillToDuplicate(b);
-                  setIsNewBillOpen(true);
-                }}
-                onDeleteBill={handleDeleteBill}
-                onBulkMarkAsPaid={handleBulkMarkAsPaid}
-                onBulkDeleteBills={handleBulkDeleteBills}
-                onOpenBulkWhatsApp={handleOpenBulkWhatsApp}
-                onOpenRecentActions={() => setIsRecentActionsOpen(true)}
-                onAddCustomerPayment={handleAddCustomerPayment}
-                onNotify={(msg) => notifyChangesSaved(msg)}
+                onOpenBackup={() => setIsBackupSettingsOpen(true)}
               />
             )}
 
@@ -2476,6 +2547,36 @@ export default function App() {
               setBillToEdit(null);
               setIsNewBillOpen(false);
             }}
+            onSaveAndPrint={(b) => {
+              handleSaveBill(b);
+              setBillToDuplicate(null);
+              setBillToEdit(null);
+              setIsNewBillOpen(false);
+              setSelectedBill(b);
+              setBillPrintTriggerCount((prev) => prev + 1);
+            }}
+            onQuickLinkPurchases={(saleBill, purchaseIds) => {
+              setSalePurchaseLinks((prev) => {
+                let updated = [...prev];
+                const totalSalePreGst = getBillPreGstSale(saleBill);
+                const perLinkSale = purchaseIds.length > 0 ? Math.round((totalSalePreGst / purchaseIds.length) * 100) / 100 : 0;
+                purchaseIds.forEach((pId) => {
+                  const purBill = bills.find((pb) => pb.id === pId);
+                  if (!purBill) return;
+                  const link = createSalePurchaseLink({
+                    saleId: saleBill.id,
+                    purchaseId: pId,
+                    allocatedSaleAmount: perLinkSale,
+                    allocatedPurchaseAmount: getBillPreGstPurchase(purBill),
+                    notes: 'Linked on bill creation',
+                  });
+                  updated = [link, ...updated];
+                });
+                saveSalePurchaseLinks(updated);
+                return updated;
+              });
+              notifyChangesSaved(`Linked ${purchaseIds.length} purchase bill(s) to #${saleBill.billNumber}`);
+            }}
             onClose={() => {
               setIsNewBillOpen(false);
               setBillToDuplicate(null);
@@ -2492,6 +2593,7 @@ export default function App() {
             parties={parties}
             inventory={inventory}
             expenses={expenses}
+            salePurchaseLinks={salePurchaseLinks}
             startingBillSeq={nextBillSeq}
             billPrefix={billPrefix}
             goLiveDate={goLiveDate}
@@ -2501,6 +2603,22 @@ export default function App() {
               setNextBillSeq(seq);
             }}
             onRestoreBackup={handleRestoreBackup}
+            onFullBackupRestored={(payload) => {
+              setBills(payload.bills || []);
+              setParties(payload.parties || []);
+              setInventory(payload.inventory || []);
+              setInventoryMovements(payload.inventoryMovements || []);
+              setExpenses(payload.expenses || []);
+              setFixedDeposits(payload.fixedDeposits || []);
+              setDeliveryChallans(payload.deliveryChallans || []);
+              setCreditDebitNotes(payload.creditDebitNotes || []);
+              setRecurringBills(payload.recurringBills || []);
+              setSalePurchaseLinks(payload.salePurchaseLinks || []);
+              if (Array.isArray(payload.catalogProducts)) {
+                setCatalogProducts(payload.catalogProducts);
+              }
+              notifyChangesSaved('Full backup restored atomically across all modules!');
+            }}
             onOpenDataRecovery={() => setIsDataRecoveryOpen(true)}
             onResetAllData={handleResetAllData}
             onClose={() => setIsBackupSettingsOpen(false)}

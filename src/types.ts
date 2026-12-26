@@ -166,6 +166,22 @@ export interface Bill {
   isNonGstVault?: boolean; // Flag if created in hidden Non-GST mode
   billSeries?: 'series_1' | 'series_2' | 'series_3'; // Series 1: GST Tax Invoice, Series 2: Non-GST Estimate, Series 3: Default Sales
   roundOff?: number; // Optional +/- round-off applied to grand total
+  gstEnabled?: boolean; // True when GST is applied (Series 1 / TAX INVOICE), false for Estimate (Series 2)
+  gstRate?: number; // GST percentage: 0 | 5 | 12 | 18 | 28
+  taxSupplyType?: 'intra_state' | 'inter_state'; // intra_state = CGST+SGST, inter_state = IGST
+  cgstAmount?: number;
+  sgstAmount?: number;
+  igstAmount?: number;
+  // Independent Purchase / Manufacturer Costing GST & Series metadata
+  purchaseSeries?: 'series_1' | 'series_2' | 'series_3'; // S1: GST Purchase (ITC), S2: Non-GST/Cash, S3: Default/Draft
+  vendorInvoiceNumber?: string; // Vendor's actual invoice # stored alongside internal PUR-* serial
+  purchaseGstEnabled?: boolean;
+  purchaseGstRate?: number; // 0 | 5 | 12 | 18 | 28
+  purchaseTaxSupplyType?: 'intra_state' | 'inter_state';
+  purchaseCgstAmount?: number;
+  purchaseSgstAmount?: number;
+  purchaseIgstAmount?: number;
+  itcEligible?: boolean; // True for Series 1 GST Purchase eligible for GSTR-2B/3B ITC
   /** If true, record predates Go-Live Date (backfill only: excluded from live Receivables/Payables and stock deltas) */
   isHistorical?: boolean;
   fulfilledFromOldStock?: boolean; // True if bill/items were fulfilled from old opening stock
@@ -176,6 +192,20 @@ export interface Bill {
     action: string;
     changes?: string;
   }[];
+}
+
+/** Normalized Many-to-Many (M:N) join record linking Sale Invoices <-> Purchase Bills */
+export interface SalePurchaseLink {
+  id: string;
+  saleId: string;
+  purchaseId: string;
+  /** Optional partial pre-GST allocation from the Sale invoice (defaults to remaining unallocated pre-GST sale) */
+  allocatedSaleAmount: number;
+  /** Optional partial pre-GST allocation from the Purchase bill (defaults to remaining unallocated pre-GST cost) */
+  allocatedPurchaseAmount: number;
+  notes: string;
+  /** Formatted strictly as DD-MM-YYYY HH:mm */
+  linkedAt: string;
 }
 
 export interface Party {
@@ -293,10 +323,17 @@ export interface Expense {
   paymentMode: PaymentMode;
   recipientName?: string; // e.g. "Ramesh (Operator)", "Shreeji Roadways"
   isGstDeductible?: boolean; // Can claim ITC on business expense
-  gstRate?: number; // e.g. 18 or 5 or 12
+  gstRate?: number; // e.g. 0, 5, 12, 18, 28
   gstAmount?: number; // Calculated input GST on expense
+  purchaseSeries?: 'series_1' | 'series_2' | 'series_3'; // S1: With GST (ITC), S2: Without GST, S3: Default/Draft
+  taxSupplyType?: 'intra_state' | 'inter_state';
+  cgstAmount?: number;
+  sgstAmount?: number;
+  igstAmount?: number;
+  itcEligible?: boolean;
+  vendorInvoiceNumber?: string; // Vendor's actual invoice # alongside internal serial
   notes?: string;
-  receiptRef?: string; // Vch/Ref No
+  receiptRef?: string; // Vch/Ref No or internal PUR-* serial
   attachments?: DocumentAttachment[];
 }
 

@@ -51,7 +51,8 @@ export type ActiveTab =
   | 'converter'
   | 'invoice-designer'
   | 'offline-sync'
-  | 'sqlite-costing';
+  | 'sqlite-costing'
+  | 'bill-linking';
 
 export type LedgerSeriesMode = 'gst' | 'non_gst' | 'master';
 
@@ -178,6 +179,7 @@ const PAGE_TITLES: Record<ActiveTab, string> = {
   'invoice-designer': 'Invoice Designer',
   'offline-sync': 'Sync & Data Status',
   'sqlite-costing': 'SQLite Costing Engine',
+  'bill-linking': 'Link Sales ↔ Purchases',
 };
 
 interface Props {
