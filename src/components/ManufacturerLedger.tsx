@@ -78,6 +78,10 @@ export const ManufacturerLedger: React.FC<Props> = ({
   const [newMfgOpeningBal, setNewMfgOpeningBal] = useState('');
   const [newMfgOpeningType, setNewMfgOpeningType] = useState<'debit' | 'credit'>('credit');
   const [newMfgTaxType, setNewMfgTaxType] = useState<'gst' | 'non_gst'>('gst');
+  const [newMfgPaymentModeType, setNewMfgPaymentModeType] = useState<'gst_bank' | 'direct_qr' | 'both'>('gst_bank');
+  const [newMfgBankAccount, setNewMfgBankAccount] = useState('');
+  const [newMfgIfsc, setNewMfgIfsc] = useState('');
+  const [newMfgQrDetail, setNewMfgQrDetail] = useState('');
   const [showOpeningImportModal, setShowOpeningImportModal] = useState(false);
 
   // Payment Form Modal state
@@ -98,7 +102,10 @@ export const ManufacturerLedger: React.FC<Props> = ({
       b.manufacturerName.toLowerCase() === selectedMfg?.name.toLowerCase()
   );
 
-  const isDirectQr = selectedMfg?.taxPreference === 'non_gst';
+  const selectedMfgModeType =
+    selectedMfg?.paymentModeType || (selectedMfg?.taxPreference === 'non_gst' ? 'direct_qr' : 'gst_bank');
+  const isDirectQr = selectedMfgModeType === 'direct_qr';
+  const isHybridVendor = selectedMfgModeType === 'both';
 
   const openingBal = selectedMfg?.openingBalance || 0;
   const openingBalType = selectedMfg?.openingBalanceType || 'credit';
@@ -305,9 +312,13 @@ export const ManufacturerLedger: React.FC<Props> = ({
       name: newMfgName.trim() || 'Direct Factory',
       shortName: newMfgShortName.trim().toUpperCase() || undefined,
       type: 'manufacturer',
-      phone: newMfgPhone.trim() || '+91 90000 00000',
-      taxPreference: newMfgTaxType,
-      preferredPaymentMode: newMfgTaxType === 'gst' ? 'bank_transfer' : 'qr_code',
+      phone: newMfgPhone.trim() || '',
+      bankAccount: newMfgBankAccount.trim() || undefined,
+      ifscCode: newMfgIfsc.trim().toUpperCase() || undefined,
+      qrCodeDetail: newMfgQrDetail.trim() || undefined,
+      paymentModeType: newMfgPaymentModeType,
+      taxPreference: newMfgPaymentModeType === 'direct_qr' ? 'non_gst' : newMfgPaymentModeType === 'gst_bank' ? 'gst' : newMfgTaxType,
+      preferredPaymentMode: newMfgPaymentModeType === 'direct_qr' ? 'qr_code' : 'bank_transfer',
       openingBalance: Math.max(0, parseFloat(newMfgOpeningBal) || 0),
       openingBalanceType: newMfgOpeningType,
       creditLimit: creditLimitVal,
@@ -324,6 +335,10 @@ export const ManufacturerLedger: React.FC<Props> = ({
     setNewMfgCreditLimit('');
     setNewMfgOpeningBal('');
     setNewMfgOpeningType('credit');
+    setNewMfgPaymentModeType('gst_bank');
+    setNewMfgBankAccount('');
+    setNewMfgIfsc('');
+    setNewMfgQrDetail('');
   };
 
   return (
@@ -347,7 +362,13 @@ export const ManufacturerLedger: React.FC<Props> = ({
                 >
                   {manufacturers.map((m) => (
                     <option key={m.id} value={m.id}>
-                      {m.name} ({m.taxPreference === 'gst' ? 'GST Bank' : 'Direct QR'})
+                      {m.name} (
+                      {m.paymentModeType === 'both'
+                        ? 'Both: GST Bank + QR/Cash'
+                        : m.taxPreference === 'gst'
+                        ? 'GST Bank'
+                        : 'Direct QR / Cash'}
+                      )
                     </option>
                   ))}
                 </select>
@@ -431,14 +452,20 @@ export const ManufacturerLedger: React.FC<Props> = ({
           {/* Card 1: Channel & Direct QR Details */}
           <div
             className={`p-4 rounded-2xl border ${
-              isDirectQr
+              isHybridVendor
+                ? 'bg-slate-50 border-slate-300 text-slate-900'
+                : isDirectQr
                 ? 'bg-purple-50/70 border-purple-200 text-purple-950'
                 : 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
             }`}
           >
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-[10px] font-bold uppercase tracking-wider">Payment Channel</span>
-              {isDirectQr ? (
+              {isHybridVendor ? (
+                <span className="text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-[#243333] text-white flex items-center gap-1">
+                  <Building2 className="w-3 h-3" /> Hybrid (GST + QR)
+                </span>
+              ) : isDirectQr ? (
                 <span className="text-xs font-extrabold px-2 py-0.5 rounded-full bg-purple-200 text-purple-900 flex items-center gap-1">
                   <QrCode className="w-3 h-3" /> Direct QR / Cash
                 </span>
@@ -458,39 +485,56 @@ export const ManufacturerLedger: React.FC<Props> = ({
                 )}
               </div>
 
-              {isDirectQr ? (
-                <div className="p-2 bg-white/80 rounded-lg border border-purple-200 mt-1 font-semibold text-purple-900 text-[11px] flex items-center justify-between">
-                  <span>QR UPI: {selectedMfg.qrCodeDetail || '9876543210@upi'}</span>
-                  <Copy
-                    className="w-3.5 h-3.5 text-purple-600 cursor-pointer"
-                    onClick={() =>
-                      navigator.clipboard.writeText(selectedMfg.qrCodeDetail || '')
-                    }
-                  />
-                </div>
-              ) : (
-                selectedMfg.gstin && (
-                  <div className="p-2 bg-white/90 rounded-xl border border-emerald-200 text-[11px] space-y-1">
-                    <div className="flex items-center justify-between font-bold">
-                      <span className="text-slate-900 uppercase">GSTIN: {selectedMfg.gstin}</span>
-                      <button
-                        type="button"
-                        onClick={() => openGSTPortalVerification(selectedMfg.gstin || '')}
-                        className="text-[10px] text-emerald-800 hover:text-emerald-950 font-bold inline-flex items-center gap-0.5 cursor-pointer bg-emerald-100 px-1.5 py-0.5 rounded"
-                      >
-                        <ExternalLink className="w-3 h-3" /> Verify
-                      </button>
-                    </div>
-                    {(() => {
-                      const res = validateGSTIN(selectedMfg.gstin);
-                      if (res.isValid) {
-                        return <div className="text-[10px] text-emerald-700 font-bold">✓ {res.stateName} ({res.entityType})</div>;
-                      } else {
-                        return <div className="text-[10px] text-rose-600 font-bold">⚠️ {res.errorMessage}</div>;
+              {(isDirectQr || isHybridVendor) && (
+                <div className="p-2 bg-white/90 rounded-lg border border-purple-200 mt-1 font-semibold text-purple-900 text-[11px] flex items-center justify-between gap-2">
+                  <span className="truncate">
+                    QR UPI: {selectedMfg.qrCodeDetail || 'Not saved yet'}
+                  </span>
+                  {selectedMfg.qrCodeDetail && (
+                    <Copy
+                      className="w-3.5 h-3.5 text-purple-600 cursor-pointer shrink-0"
+                      onClick={() =>
+                        navigator.clipboard.writeText(selectedMfg.qrCodeDetail || '')
                       }
-                    })()}
+                    />
+                  )}
+                </div>
+              )}
+
+              {(!isDirectQr || isHybridVendor) && (selectedMfg.bankAccount || selectedMfg.ifscCode) && (
+                <div className="p-2 bg-white/90 rounded-lg border border-emerald-200 text-[11px] space-y-0.5">
+                  <div className="font-bold text-slate-900 font-mono">
+                    A/C: {selectedMfg.bankAccount || '—'}
                   </div>
-                )
+                  {selectedMfg.ifscCode && (
+                    <div className="text-[10px] text-emerald-800 font-mono font-semibold">
+                      IFSC: {selectedMfg.ifscCode}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {!isDirectQr && selectedMfg.gstin && (
+                <div className="p-2 bg-white/90 rounded-xl border border-emerald-200 text-[11px] space-y-1">
+                  <div className="flex items-center justify-between font-bold">
+                    <span className="text-slate-900 uppercase">GSTIN: {selectedMfg.gstin}</span>
+                    <button
+                      type="button"
+                      onClick={() => openGSTPortalVerification(selectedMfg.gstin || '')}
+                      className="text-[10px] text-emerald-800 hover:text-emerald-950 font-bold inline-flex items-center gap-0.5 cursor-pointer bg-emerald-100 px-1.5 py-0.5 rounded"
+                    >
+                      <ExternalLink className="w-3 h-3" /> Verify
+                    </button>
+                  </div>
+                  {(() => {
+                    const res = validateGSTIN(selectedMfg.gstin);
+                    if (res.isValid) {
+                      return <div className="text-[10px] text-emerald-700 font-bold">✓ {res.stateName} ({res.entityType})</div>;
+                    } else {
+                      return <div className="text-[10px] text-rose-600 font-bold">⚠️ {res.errorMessage}</div>;
+                    }
+                  })()}
+                </div>
               )}
 
               {(selectedMfg.whatsappNumbers || selectedMfg.phone) && (
@@ -618,7 +662,7 @@ export const ManufacturerLedger: React.FC<Props> = ({
                       </div>
                       <div className="text-[10px] text-slate-400">{mfg.gstin ? `GSTIN: ${mfg.gstin}` : 'Non-GST Vendor'}</div>
                     </td>
-                    <td className="py-2.5 px-4 font-medium text-slate-700">📍 {mfg.city || 'Ahmedabad'}</td>
+                    <td className="py-2.5 px-4 font-medium text-slate-700">{mfg.city ? `📍 ${mfg.city}` : '—'}</td>
                     <td className="py-2.5 px-4">
                       <div className="flex items-center gap-2">
                         <span className="font-semibold text-slate-800 flex items-center gap-1">
@@ -1011,32 +1055,80 @@ export const ManufacturerLedger: React.FC<Props> = ({
                 </div>
               </div>
 
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Payment Type Preference</label>
-                <div className="flex gap-2">
+              <div className="space-y-2.5">
+                <label className="block font-bold text-slate-700">Payment Type Preference</label>
+                <div className="grid grid-cols-3 gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setNewMfgTaxType('gst')}
-                    className={`flex-1 py-2 font-bold rounded-xl border ${
-                      newMfgTaxType === 'gst'
-                        ? 'bg-purple-700 text-white border-purple-700'
-                        : 'bg-slate-50 text-slate-600 border-slate-200'
+                    onClick={() => {
+                      setNewMfgPaymentModeType('gst_bank');
+                      setNewMfgTaxType('gst');
+                    }}
+                    className={`py-2 px-1.5 text-[11px] font-bold rounded-xl border cursor-pointer ${
+                      newMfgPaymentModeType === 'gst_bank'
+                        ? 'bg-emerald-700 text-white border-emerald-700'
+                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                     }`}
                   >
-                    GST Bank Account
+                    GST Bank
                   </button>
                   <button
                     type="button"
-                    onClick={() => setNewMfgTaxType('non_gst')}
-                    className={`flex-1 py-2 font-bold rounded-xl border ${
-                      newMfgTaxType === 'non_gst'
+                    onClick={() => {
+                      setNewMfgPaymentModeType('direct_qr');
+                      setNewMfgTaxType('non_gst');
+                    }}
+                    className={`py-2 px-1.5 text-[11px] font-bold rounded-xl border cursor-pointer ${
+                      newMfgPaymentModeType === 'direct_qr'
                         ? 'bg-purple-700 text-white border-purple-700'
-                        : 'bg-slate-50 text-slate-600 border-slate-200'
+                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                     }`}
                   >
                     Direct QR / Cash
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewMfgPaymentModeType('both');
+                    }}
+                    className={`py-2 px-1.5 text-[11px] font-bold rounded-xl border cursor-pointer ${
+                      newMfgPaymentModeType === 'both'
+                        ? 'bg-[#243333] text-white border-[#243333]'
+                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    Both (Hybrid)
+                  </button>
                 </div>
+
+                {(newMfgPaymentModeType === 'gst_bank' || newMfgPaymentModeType === 'both') && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      placeholder="GST Bank A/C #"
+                      value={newMfgBankAccount}
+                      onChange={(e) => setNewMfgBankAccount(e.target.value)}
+                      className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-xl font-mono text-xs"
+                    />
+                    <input
+                      type="text"
+                      placeholder="IFSC Code"
+                      value={newMfgIfsc}
+                      onChange={(e) => setNewMfgIfsc(e.target.value.toUpperCase())}
+                      className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-xl font-mono uppercase text-xs"
+                    />
+                  </div>
+                )}
+
+                {(newMfgPaymentModeType === 'direct_qr' || newMfgPaymentModeType === 'both') && (
+                  <input
+                    type="text"
+                    placeholder="UPI / Direct QR ID (e.g. vendor@upi)"
+                    value={newMfgQrDetail}
+                    onChange={(e) => setNewMfgQrDetail(e.target.value)}
+                    className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-xl text-xs"
+                  />
+                )}
               </div>
 
               <div className="flex justify-end gap-2 pt-3">

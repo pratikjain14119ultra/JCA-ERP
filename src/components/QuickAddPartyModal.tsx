@@ -17,7 +17,8 @@ import {
   ArrowRight,
   ReceiptIndianRupee,
 } from 'lucide-react';
-import { Party, PaymentMode, TaxType } from '../types';
+import { Party, PaymentMode, TaxType, ManufacturerPaymentModeType } from '../types';
+import { getSavedCities, rememberCity } from '../utils/citySuggestions';
 import { notifyStorageSynced } from '../utils/storageSync';
 import { recordOfflineAction } from './OfflineSyncManager';
 import { recordAuditLog } from '../utils/auditLogger';
@@ -27,16 +28,16 @@ interface QuickAddPartyModalProps {
   onClose: () => void;
   onAddParty: (party: Party) => void;
   initialType?: 'customer' | 'manufacturer';
+  existingCities?: string[];
   onStartSaleWithParty?: (party: Party) => void;
 }
-
-const COMMON_CITIES = ['Valsad', 'Vapi', 'Surat', 'Mumbai', 'Daman', 'Silvassa', 'Navsari', 'Bilimora'];
 
 export const QuickAddPartyModal: React.FC<QuickAddPartyModalProps> = ({
   isOpen,
   onClose,
   onAddParty,
   initialType = 'customer',
+  existingCities = [],
   onStartSaleWithParty,
 }) => {
   const [partyType, setPartyType] = useState<'customer' | 'manufacturer'>(initialType);
@@ -45,11 +46,15 @@ export const QuickAddPartyModal: React.FC<QuickAddPartyModalProps> = ({
   const [phone, setPhone] = useState('');
   const [whatsappNumbers, setWhatsappNumbers] = useState('');
   const [sameAsPhone, setSameAsPhone] = useState(true);
-  const [city, setCity] = useState('Valsad');
+  const [city, setCity] = useState('');
   const [address, setAddress] = useState('');
   const [email, setEmail] = useState('');
   const [gstin, setGstin] = useState('');
   const [taxPreference, setTaxPreference] = useState<TaxType>('gst');
+  const [paymentModeType, setPaymentModeType] = useState<ManufacturerPaymentModeType>('gst_bank');
+  const [bankAccount, setBankAccount] = useState('');
+  const [ifscCode, setIfscCode] = useState('');
+  const [qrCodeDetail, setQrCodeDetail] = useState('');
   const [preferredPaymentMode, setPreferredPaymentMode] = useState<PaymentMode>('bank_transfer');
   const [openingBalance, setOpeningBalance] = useState('');
   const [openingBalanceType, setOpeningBalanceType] = useState<'debit' | 'credit'>('debit');
@@ -57,6 +62,11 @@ export const QuickAddPartyModal: React.FC<QuickAddPartyModalProps> = ({
 
   const [errors, setErrors] = useState<{ name?: string; phone?: string; gstin?: string }>({});
   const [createdParty, setCreatedParty] = useState<Party | null>(null);
+
+  const citySuggestions = React.useMemo(() => {
+    const merged = [...existingCities.map((c) => ({ city: c })), ...getSavedCities().map((c) => ({ city: c }))];
+    return getSavedCities(merged);
+  }, [existingCities, isOpen]);
 
   useEffect(() => {
     if (isOpen) {
@@ -66,11 +76,15 @@ export const QuickAddPartyModal: React.FC<QuickAddPartyModalProps> = ({
       setPhone('');
       setWhatsappNumbers('');
       setSameAsPhone(true);
-      setCity('Valsad');
+      setCity('');
       setAddress('');
       setEmail('');
       setGstin('');
       setTaxPreference('gst');
+      setPaymentModeType('gst_bank');
+      setBankAccount('');
+      setIfscCode('');
+      setQrCodeDetail('');
       setPreferredPaymentMode('bank_transfer');
       setOpeningBalance('');
       setOpeningBalanceType(initialType === 'customer' ? 'debit' : 'credit');
@@ -124,6 +138,11 @@ export const QuickAddPartyModal: React.FC<QuickAddPartyModalProps> = ({
     const opBalNum = parseFloat(openingBalance) || 0;
     const credLimitNum = creditLimit ? parseFloat(creditLimit) || 0 : undefined;
 
+    const trimmedCity = city.trim();
+    if (trimmedCity) {
+      rememberCity(trimmedCity);
+    }
+
     const newParty: Party = {
       id: `party-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
       name: name.trim(),
@@ -132,11 +151,23 @@ export const QuickAddPartyModal: React.FC<QuickAddPartyModalProps> = ({
       phone: phone.trim(),
       whatsappNumbers: (sameAsPhone ? phone : whatsappNumbers).trim() || phone.trim(),
       email: email.trim() || undefined,
-      city: city.trim() || 'Valsad',
+      city: trimmedCity || undefined,
       address: address.trim() || undefined,
       gstin: gstin.trim().toUpperCase() || undefined,
-      taxPreference,
-      preferredPaymentMode,
+      bankAccount: partyType === 'manufacturer' ? bankAccount.trim() || undefined : undefined,
+      ifscCode: partyType === 'manufacturer' ? ifscCode.trim().toUpperCase() || undefined : undefined,
+      qrCodeDetail: partyType === 'manufacturer' ? qrCodeDetail.trim() || undefined : undefined,
+      paymentModeType: partyType === 'manufacturer' ? paymentModeType : undefined,
+      taxPreference:
+        partyType === 'manufacturer' && paymentModeType === 'direct_qr'
+          ? 'non_gst'
+          : partyType === 'manufacturer' && paymentModeType === 'gst_bank'
+          ? 'gst'
+          : taxPreference,
+      preferredPaymentMode:
+        partyType === 'manufacturer' && paymentModeType === 'direct_qr'
+          ? 'qr_code'
+          : preferredPaymentMode,
       openingBalance: opBalNum,
       openingBalanceType,
       creditLimit: credLimitNum,
@@ -384,37 +415,30 @@ export const QuickAddPartyModal: React.FC<QuickAddPartyModalProps> = ({
                 </div>
               </div>
 
-              {/* City Quick Pills & Address */}
+              {/* City Smart Combobox (Blank by default, remembers saved cities) */}
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-xs font-bold text-slate-700">City / District</label>
-                  <span className="text-[10px] text-slate-400">Click quick pill or type</span>
-                </div>
-                <div className="flex items-center gap-1.5 flex-wrap mb-2">
-                  {COMMON_CITIES.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      onClick={() => setCity(c)}
-                      className={`text-[10px] font-bold px-2 py-0.5 rounded-lg border transition-colors cursor-pointer ${
-                        city === c
-                          ? 'bg-indigo-600 text-white border-indigo-600'
-                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
-                      }`}
-                    >
-                      {c}
-                    </button>
-                  ))}
+                  <span className="text-[10px] text-slate-400">
+                    {citySuggestions.length > 0 ? 'Type or pick from saved cities' : 'Type city name'}
+                  </span>
                 </div>
                 <div className="relative">
                   <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                   <input
                     type="text"
+                    list="quick-add-city-suggestions"
                     value={city}
                     onChange={(e) => setCity(e.target.value)}
-                    placeholder="Enter city"
+                    placeholder="Enter city (e.g., Surat, Mumbai, Delhi)"
+                    autoComplete="off"
                     className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-slate-300 bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
                   />
+                  <datalist id="quick-add-city-suggestions">
+                    {citySuggestions.map((c) => (
+                      <option key={c} value={c} />
+                    ))}
+                  </datalist>
                 </div>
               </div>
 
@@ -458,6 +482,89 @@ export const QuickAddPartyModal: React.FC<QuickAddPartyModalProps> = ({
                   </select>
                 </div>
               </div>
+
+              {/* Manufacturer Payment Channel (Single Ledger Hybrid Support) */}
+              {partyType === 'manufacturer' && (
+                <div className="p-3 bg-purple-50/50 rounded-2xl border border-purple-200/80 space-y-2.5">
+                  <label className="block text-xs font-bold text-purple-950">
+                    Manufacturer Payment Type
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPaymentModeType('gst_bank');
+                        setTaxPreference('gst');
+                        setPreferredPaymentMode('bank_transfer');
+                      }}
+                      className={`py-1.5 px-2 text-[11px] font-bold rounded-lg border transition-colors cursor-pointer ${
+                        paymentModeType === 'gst_bank'
+                          ? 'bg-emerald-700 text-white border-emerald-700'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      GST Bank
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPaymentModeType('direct_qr');
+                        setTaxPreference('non_gst');
+                        setPreferredPaymentMode('qr_code');
+                      }}
+                      className={`py-1.5 px-2 text-[11px] font-bold rounded-lg border transition-colors cursor-pointer ${
+                        paymentModeType === 'direct_qr'
+                          ? 'bg-purple-700 text-white border-purple-700'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      Direct QR / Cash
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPaymentModeType('both');
+                      }}
+                      className={`py-1.5 px-2 text-[11px] font-bold rounded-lg border transition-colors cursor-pointer ${
+                        paymentModeType === 'both'
+                          ? 'bg-[#243333] text-white border-[#243333]'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      Both (Hybrid)
+                    </button>
+                  </div>
+
+                  {(paymentModeType === 'gst_bank' || paymentModeType === 'both') && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={bankAccount}
+                        onChange={(e) => setBankAccount(e.target.value)}
+                        placeholder="GST Bank Account #"
+                        className="w-full px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-300 bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                      />
+                      <input
+                        type="text"
+                        value={ifscCode}
+                        onChange={(e) => setIfscCode(e.target.value.toUpperCase())}
+                        placeholder="IFSC Code (e.g. HDFC0001234)"
+                        className="w-full px-2.5 py-1.5 text-xs font-mono uppercase rounded-lg border border-slate-300 bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                  )}
+
+                  {(paymentModeType === 'direct_qr' || paymentModeType === 'both') && (
+                    <input
+                      type="text"
+                      value={qrCodeDetail}
+                      onChange={(e) => setQrCodeDetail(e.target.value)}
+                      placeholder="UPI / Direct QR ID (e.g. vendor@upi)"
+                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white focus:outline-hidden focus:ring-2 focus:ring-purple-500"
+                    />
+                  )}
+                </div>
+              )}
 
               {/* Financial Balance & Credit Limit */}
               <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-3">

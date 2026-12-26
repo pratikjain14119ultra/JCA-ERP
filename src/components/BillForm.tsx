@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
-import { Bill, Party, LineItem, UnitType, TaxType, OrderStatus, CatalogProduct, DocumentAttachment } from '../types';
+import { Bill, Party, LineItem, UnitType, TaxType, ManufacturerPaymentModeType, OrderStatus, CatalogProduct, DocumentAttachment } from '../types';
 import { formatCurrency, formatDate, calculateNextBillNumbers } from '../utils/formatters';
 import { getStoredGoLiveDate, isDateBeforeGoLive, formatIsoToDDMMYYYY } from '../utils/goLiveUtils';
+import { getSavedCities, rememberCity } from '../utils/citySuggestions';
 import { validateBillLineItems, checkDuplicateBillRef } from '../utils/formSanitizer';
 import { recordAuditLog } from '../utils/auditLogger';
 import { validateGSTIN, openGSTPortalVerification, getWhatsAppDirectLink } from '../utils/gstValidator';
@@ -51,24 +52,6 @@ import {
   setAutoEmailOnSaveEnabled,
   autoDispatchInvoiceEmail,
 } from '../utils/emailInvoiceManager';
-
-const POPULAR_CITIES = [
-  'Surat',
-  'Valsad',
-  'Vyara',
-  'Chikhli',
-  'Navsari',
-  'Silvassa',
-  'Bilimora',
-  'Buhari',
-  'Kamrej',
-  'Vapi',
-  'Daman',
-  'Jamnagar',
-  'Rajkot',
-  'Mumbai',
-  'Ahmedabad',
-];
 
 interface ItemPriceHistoryTooltipProps {
   item: LineItem;
@@ -566,6 +549,11 @@ const QuickAddPartyMiniModal: React.FC<QuickAddPartyMiniModalProps> = ({
       return;
     }
 
+    const trimmedCity = city.trim();
+    if (trimmedCity) {
+      rememberCity(trimmedCity);
+    }
+
     const newParty: Party = {
       id: `${type === 'customer' ? 'cust' : 'mfg'}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
       name: name.trim(),
@@ -577,7 +565,7 @@ const QuickAddPartyMiniModal: React.FC<QuickAddPartyMiniModalProps> = ({
       taxPreference,
       gstin: gstin.trim().toUpperCase() || undefined,
       address: address.trim() || undefined,
-      city: city.trim() || undefined,
+      city: trimmedCity || undefined,
       creditLimit: creditLimit ? parseFloat(creditLimit) || 0 : undefined,
       preferredPaymentMode: taxPreference === 'gst' ? 'bank_transfer' : 'cash',
     };
@@ -699,30 +687,20 @@ const QuickAddPartyMiniModal: React.FC<QuickAddPartyMiniModalProps> = ({
               <label className="block text-xs font-bold text-slate-800 mb-1">
                 Location / City
               </label>
-              <select
-                value={POPULAR_CITIES.includes(city) ? city : city ? 'custom' : ''}
-                onChange={(e) => {
-                  if (e.target.value !== 'custom') {
-                    setCity(e.target.value);
-                  }
-                }}
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-xl text-xs font-bold text-slate-900 outline-none cursor-pointer"
-              >
-                <option value="">-- Select City --</option>
-                {POPULAR_CITIES.map((c) => (
-                  <option key={c} value={c}>{c}</option>
+              <input
+                type="text"
+                list="billform-mini-city-suggestions"
+                placeholder="Enter city (e.g., Surat, Mumbai, Delhi)"
+                value={city}
+                onChange={(e) => setCity(e.target.value)}
+                autoComplete="off"
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-xl text-xs font-bold text-slate-900 outline-none"
+              />
+              <datalist id="billform-mini-city-suggestions">
+                {getSavedCities().map((c) => (
+                  <option key={c} value={c} />
                 ))}
-                <option value="custom">+ Other / Custom City</option>
-              </select>
-              {(!POPULAR_CITIES.includes(city) || city === 'custom') && (
-                <input
-                  type="text"
-                  placeholder="Type city name..."
-                  value={city === 'custom' ? '' : city}
-                  onChange={(e) => setCity(e.target.value)}
-                  className="w-full mt-1.5 px-3 py-1.5 bg-indigo-50/50 border border-indigo-200 rounded-lg text-xs font-bold text-slate-900 outline-none"
-                />
-              )}
+              </datalist>
             </div>
           </div>
 
@@ -839,7 +817,7 @@ const QuickAddPartyMiniModal: React.FC<QuickAddPartyMiniModalProps> = ({
             </label>
             <textarea
               rows={2}
-              placeholder="e.g. Shop 12, Industrial Estate, Valsad - 396001"
+              placeholder="e.g. Shop 12, Main Road, Industrial Area"
               value={address}
               onChange={(e) => setAddress(e.target.value)}
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-xl text-xs font-medium text-slate-900 outline-none resize-none"
@@ -910,13 +888,17 @@ export const BillForm: React.FC<Props> = ({
   const [isCatalogModalOpen, setIsCatalogModalOpen] = useState<boolean>(false);
   const [catalogModalTargetIdx, setCatalogModalTargetIdx] = useState<number | null>(null);
 
+  const savedCityOptions = React.useMemo(() => getSavedCities(parties), [parties]);
+
   const customers = parties
     .filter((p) => p.type === 'customer' || p.type === 'both')
     .filter((p) => (isNonGstUnlocked ? true : p.taxPreference !== 'non_gst'));
 
   const manufacturers = parties
     .filter((p) => p.type === 'manufacturer' || p.type === 'both')
-    .filter((p) => (isNonGstUnlocked ? true : p.taxPreference !== 'non_gst'));
+    .filter((p) =>
+      isNonGstUnlocked ? true : p.paymentModeType === 'both' || p.taxPreference !== 'non_gst'
+    );
 
   const autoNumbers = calculateNextBillNumbers(existingBills);
   const initialIsPurchaseOnly = Boolean(
@@ -1009,7 +991,25 @@ export const BillForm: React.FC<Props> = ({
   const [mfgShortNameInput, setMfgShortNameInput] = useState(
     initialRefBill?.manufacturerShortName || matchedMfg?.shortName || ''
   );
+  const [mfgGstinInput, setMfgGstinInput] = useState(
+    initialRefBill?.manufacturerGstin || matchedMfg?.gstin || ''
+  );
+  const [mfgPhoneInput, setMfgPhoneInput] = useState(matchedMfg?.phone || '');
   const [mfgTaxType, setMfgTaxType] = useState<TaxType>(initialRefBill?.manufacturerTaxType || 'gst');
+  const [mfgPaymentModeType, setMfgPaymentModeType] = useState<ManufacturerPaymentModeType>(
+    initialRefBill?.manufacturerPaymentModeType ||
+      matchedMfg?.paymentModeType ||
+      (initialRefBill?.manufacturerTaxType === 'non_gst' ? 'direct_qr' : 'gst_bank')
+  );
+  const [mfgBankAccountInput, setMfgBankAccountInput] = useState(
+    initialRefBill?.manufacturerBankAccount || matchedMfg?.bankAccount || ''
+  );
+  const [mfgIfscInput, setMfgIfscInput] = useState(
+    initialRefBill?.manufacturerIfscCode || matchedMfg?.ifscCode || ''
+  );
+  const [mfgQrDetailInput, setMfgQrDetailInput] = useState(
+    initialRefBill?.manufacturerQrDetail || matchedMfg?.qrCodeDetail || ''
+  );
 
   // Line items state
   const [items, setItems] = useState<LineItem[]>(
@@ -1213,7 +1213,13 @@ export const BillForm: React.FC<Props> = ({
     setCustomMfgName('');
     setMfgCityInput('');
     setMfgShortNameInput('');
+    setMfgGstinInput('');
+    setMfgPhoneInput('');
     setMfgTaxType('gst');
+    setMfgPaymentModeType('gst_bank');
+    setMfgBankAccountInput('');
+    setMfgIfscInput('');
+    setMfgQrDetailInput('');
 
     setTransportName('');
     setLrNumber('');
@@ -1325,7 +1331,12 @@ export const BillForm: React.FC<Props> = ({
           if (parsed.customMfgName !== undefined) setCustomMfgName(parsed.customMfgName);
           if (parsed.mfgCityInput !== undefined) setMfgCityInput(parsed.mfgCityInput);
           if (parsed.mfgShortNameInput !== undefined) setMfgShortNameInput(parsed.mfgShortNameInput);
+          if (parsed.mfgGstinInput !== undefined) setMfgGstinInput(parsed.mfgGstinInput);
           if (parsed.mfgTaxType !== undefined) setMfgTaxType(parsed.mfgTaxType);
+          if (parsed.mfgPaymentModeType !== undefined) setMfgPaymentModeType(parsed.mfgPaymentModeType);
+          if (parsed.mfgBankAccountInput !== undefined) setMfgBankAccountInput(parsed.mfgBankAccountInput);
+          if (parsed.mfgIfscInput !== undefined) setMfgIfscInput(parsed.mfgIfscInput);
+          if (parsed.mfgQrDetailInput !== undefined) setMfgQrDetailInput(parsed.mfgQrDetailInput);
 
           if (parsed.items && Array.isArray(parsed.items) && parsed.items.length > 0) setItems(parsed.items);
           if (parsed.custAdvance !== undefined) setCustAdvance(parsed.custAdvance);
@@ -1393,7 +1404,12 @@ export const BillForm: React.FC<Props> = ({
       if (savedDraftData.customMfgName !== undefined) setCustomMfgName(savedDraftData.customMfgName);
       if (savedDraftData.mfgCityInput !== undefined) setMfgCityInput(savedDraftData.mfgCityInput);
       if (savedDraftData.mfgShortNameInput !== undefined) setMfgShortNameInput(savedDraftData.mfgShortNameInput);
+      if (savedDraftData.mfgGstinInput !== undefined) setMfgGstinInput(savedDraftData.mfgGstinInput);
       if (savedDraftData.mfgTaxType !== undefined) setMfgTaxType(savedDraftData.mfgTaxType);
+      if (savedDraftData.mfgPaymentModeType !== undefined) setMfgPaymentModeType(savedDraftData.mfgPaymentModeType);
+      if (savedDraftData.mfgBankAccountInput !== undefined) setMfgBankAccountInput(savedDraftData.mfgBankAccountInput);
+      if (savedDraftData.mfgIfscInput !== undefined) setMfgIfscInput(savedDraftData.mfgIfscInput);
+      if (savedDraftData.mfgQrDetailInput !== undefined) setMfgQrDetailInput(savedDraftData.mfgQrDetailInput);
 
       if (savedDraftData.items && Array.isArray(savedDraftData.items)) setItems(savedDraftData.items);
       if (savedDraftData.custAdvance !== undefined) setCustAdvance(savedDraftData.custAdvance);
@@ -1448,7 +1464,12 @@ export const BillForm: React.FC<Props> = ({
           customMfgName,
           mfgCityInput,
           mfgShortNameInput,
+          mfgGstinInput,
           mfgTaxType,
+          mfgPaymentModeType,
+          mfgBankAccountInput,
+          mfgIfscInput,
+          mfgQrDetailInput,
           items,
           custAdvance,
           mfgAdvance,
@@ -1491,7 +1512,12 @@ export const BillForm: React.FC<Props> = ({
     customMfgName,
     mfgCityInput,
     mfgShortNameInput,
+    mfgGstinInput,
     mfgTaxType,
+    mfgPaymentModeType,
+    mfgBankAccountInput,
+    mfgIfscInput,
+    mfgQrDetailInput,
     items,
     custAdvance,
     mfgAdvance,
@@ -1532,8 +1558,8 @@ export const BillForm: React.FC<Props> = ({
   
   const custCity =
     custMode === 'new' || customers.length === 0 || !activeCustomer
-      ? custCityInput.trim() || 'Valsad'
-      : custCityInput.trim() || activeCustomer.city || 'Valsad';
+      ? custCityInput.trim()
+      : custCityInput.trim() || activeCustomer.city || '';
 
   // Handle Manufacturer Selection
   const activeMfg = manufacturers.find((m) => m.id === selectedMfgId);
@@ -1800,7 +1826,12 @@ export const BillForm: React.FC<Props> = ({
       manufacturerName: mfgName,
       manufacturerShortName: mfgShortName,
       manufacturerCity: mfgCity,
+      manufacturerGstin: mfgGstinInput.trim().toUpperCase() || undefined,
       manufacturerTaxType: mfgTaxType,
+      manufacturerPaymentModeType: mfgPaymentModeType,
+      manufacturerBankAccount: mfgBankAccountInput.trim() || undefined,
+      manufacturerIfscCode: mfgIfscInput.trim().toUpperCase() || undefined,
+      manufacturerQrDetail: mfgQrDetailInput.trim() || undefined,
       items: items.map((i) => ({
         ...i,
         description: i.description.trim() || 'Packaging Material Item',
@@ -1943,6 +1974,9 @@ export const BillForm: React.FC<Props> = ({
       { billNumber: savedBillObj.billNumber, totalSale: savedBillObj.totalSaleAmount }
     );
 
+    if (custCity) rememberCity(custCity);
+    if (mfgCity) rememberCity(mfgCity);
+
     onSaveBill(savedBillObj);
 
     // Automatically email PDF invoice to customer if enabled
@@ -1967,14 +2001,14 @@ export const BillForm: React.FC<Props> = ({
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.2 }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/40 backdrop-blur-xs p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-stone-900/40 backdrop-blur-xs px-4 py-6 sm:py-8 overflow-y-auto"
     >
       <motion.div
         initial={{ opacity: 0, scale: 0.95, y: 15 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.95, y: 15 }}
         transition={{ duration: 0.25, ease: 'easeOut' }}
-        className="bg-[#FAF8F5] rounded-2xl shadow-2xl max-w-4xl w-full p-6 text-stone-800 border border-[#DFD8CC] my-8"
+        className="bg-[#FAF8F5] rounded-2xl shadow-2xl max-w-4xl w-full p-6 text-stone-800 border border-[#DFD8CC] mb-8"
       >
         {/* Header */}
         <div className="flex items-center justify-between pb-4 border-b border-[#DFD8CC]">
@@ -2409,11 +2443,11 @@ export const BillForm: React.FC<Props> = ({
             </div>
 
             {/* Party Selection: Customer vs Manufacturer Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch pt-1">
             {/* Customer Selector */}
-            <div className="p-4 bg-white rounded-xl border border-slate-200 space-y-3">
+            <div className="px-4 pb-4 pt-5 bg-white rounded-xl border border-slate-200 space-y-3 flex flex-col">
               <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold uppercase text-indigo-600 tracking-wider">
+                <span className="text-[10px] font-bold uppercase text-indigo-600 tracking-wider leading-normal">
                   Client / Customer
                 </span>
                 {customers.length > 0 && (
@@ -2549,44 +2583,30 @@ export const BillForm: React.FC<Props> = ({
                 </div>
               )}
 
-              {/* Customer Location / City Field (Dropdown List) */}
+              {/* Customer Location / City Field (Blank Smart Combobox) */}
               <div className="pt-1">
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-xs font-bold text-slate-800">
                     Location / City
                   </label>
-                  <span className="text-[10px] text-indigo-600 font-bold">📍 City Dropdown</span>
+                  <span className="text-[10px] text-slate-500 font-medium">
+                    {savedCityOptions.length > 0 ? 'Smart Autocomplete' : 'Remembered after saving'}
+                  </span>
                 </div>
-                <div className="space-y-1.5">
-                  <select
-                    value={POPULAR_CITIES.includes(custCityInput) ? custCityInput : 'other'}
-                    onChange={(e) => {
-                      if (e.target.value !== 'other') {
-                        setCustCityInput(e.target.value);
-                      } else {
-                        setCustCityInput('');
-                      }
-                    }}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-lg text-xs font-bold text-slate-900 outline-none cursor-pointer"
-                  >
-                    <option value="">-- Select Location / City --</option>
-                    {POPULAR_CITIES.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                    <option value="other">+ Type Other City...</option>
-                  </select>
-                  {(!POPULAR_CITIES.includes(custCityInput) || custCityInput === '') && (
-                    <input
-                      type="text"
-                      placeholder="Type custom city name..."
-                      value={custCityInput}
-                      onChange={(e) => setCustCityInput(e.target.value)}
-                      className="w-full px-3 py-1.5 bg-indigo-50/50 border border-indigo-200 focus:border-indigo-500 focus:bg-white rounded-lg text-xs font-bold text-slate-900 outline-none"
-                    />
-                  )}
-                </div>
+                <input
+                  type="text"
+                  list="billform-cust-city-suggestions"
+                  placeholder="Enter city (e.g., Surat, Mumbai, Delhi)"
+                  value={custCityInput}
+                  onChange={(e) => setCustCityInput(e.target.value)}
+                  autoComplete="off"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-lg text-xs font-bold text-slate-900 outline-none"
+                />
+                <datalist id="billform-cust-city-suggestions">
+                  {savedCityOptions.map((c) => (
+                    <option key={c} value={c} />
+                  ))}
+                </datalist>
               </div>
 
               {/* Customer Full Address */}
@@ -2596,7 +2616,7 @@ export const BillForm: React.FC<Props> = ({
                 </label>
                 <textarea
                   rows={2}
-                  placeholder="e.g. Shop No. 4, MG Road, Opp. S.T. Bus Stand, Valsad - 396001"
+                  placeholder="e.g. Shop No. 4, Main Road, Industrial Area"
                   value={custAddressInput}
                   onChange={(e) => setCustAddressInput(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-lg text-xs font-bold text-slate-900 outline-none transition-all resize-none"
@@ -2611,7 +2631,7 @@ export const BillForm: React.FC<Props> = ({
                   </label>
                   <input
                     type="email"
-                    placeholder="e.g. billing@kohinoorfarsan.com"
+                    placeholder="e.g. billing@company.com"
                     value={custEmailInput}
                     onChange={(e) => setCustEmailInput(e.target.value)}
                     className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-lg text-xs font-bold text-slate-900 outline-none"
@@ -2841,9 +2861,9 @@ export const BillForm: React.FC<Props> = ({
             </div>
 
             {/* Manufacturer Selector */}
-            <div className="p-4 bg-white rounded-xl border border-slate-200 space-y-3">
+            <div className="px-4 pb-4 pt-5 bg-white rounded-xl border border-slate-200 space-y-3 flex flex-col">
               <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold uppercase text-purple-700 tracking-wider">
+                <span className="text-[10px] font-bold uppercase text-purple-700 tracking-wider leading-normal">
                   Manufacturer / Factory
                 </span>
                 {manufacturers.length > 0 && (
@@ -2889,18 +2909,39 @@ export const BillForm: React.FC<Props> = ({
                         setCustomMfgName('');
                         setMfgCityInput('');
                         setMfgShortNameInput('');
+                        setMfgGstinInput('');
+                        setMfgPhoneInput('');
+                        setMfgPaymentModeType('gst_bank');
+                        setMfgBankAccountInput('');
+                        setMfgIfscInput('');
+                        setMfgQrDetailInput('');
                         return;
                       }
                       setSelectedMfgId(val);
                       if (!val) {
                         setMfgCityInput('');
                         setMfgShortNameInput('');
+                        setMfgGstinInput('');
+                        setMfgPhoneInput('');
+                        setMfgBankAccountInput('');
+                        setMfgIfscInput('');
+                        setMfgQrDetailInput('');
                       } else {
                         const mfg = manufacturers.find((m) => m.id === val);
                         if (mfg) {
-                          setMfgTaxType(mfg.taxPreference);
+                          const modeType: ManufacturerPaymentModeType =
+                            mfg.paymentModeType || (mfg.taxPreference === 'non_gst' ? 'direct_qr' : 'gst_bank');
+                          setMfgPaymentModeType(modeType);
+                          setMfgTaxType(
+                            modeType === 'direct_qr' ? 'non_gst' : modeType === 'gst_bank' ? 'gst' : mfg.taxPreference
+                          );
                           setMfgCityInput(mfg.city || '');
                           setMfgShortNameInput(mfg.shortName || '');
+                          setMfgGstinInput(mfg.gstin || '');
+                          setMfgPhoneInput(mfg.phone || '');
+                          setMfgBankAccountInput(mfg.bankAccount || '');
+                          setMfgIfscInput(mfg.ifscCode || '');
+                          setMfgQrDetailInput(mfg.qrCodeDetail || '');
                         }
                       }
                     }}
@@ -2909,71 +2950,229 @@ export const BillForm: React.FC<Props> = ({
                     <option value="">-- Select Manufacturer --</option>
                     {manufacturers.map((m) => (
                       <option key={m.id} value={m.id}>
-                        {m.name} {m.shortName ? `[${m.shortName}]` : ''} ({m.taxPreference === 'gst' ? 'GST Bank' : 'Direct QR / Cash'})
+                        {m.name} {m.shortName ? `[${m.shortName}]` : ''} (
+                        {m.paymentModeType === 'both'
+                          ? 'Hybrid: GST + QR'
+                          : m.taxPreference === 'gst'
+                          ? 'GST Bank'
+                          : 'Direct QR / Cash'}
+                        )
                       </option>
                     ))}
                     <option value="new">+ Type New Manufacturer Name...</option>
                   </select>
                 </div>
               ) : (
-                <div className="space-y-2">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-800 mb-1">
-                      Manufacturer / Factory Name
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="Enter manufacturer name (e.g. Balaji Casting)"
-                      value={customMfgName}
-                      onChange={(e) => setCustomMfgName(e.target.value)}
-                      className="w-full px-3 py-2 bg-purple-50/40 border border-purple-200 focus:border-purple-500 focus:bg-white rounded-lg text-xs font-bold text-slate-900 outline-none transition-all"
-                    />
-                  </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">
+                    Manufacturer / Factory Name
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Enter manufacturer / vendor name"
+                    value={customMfgName}
+                    onChange={(e) => setCustomMfgName(e.target.value)}
+                    className="w-full px-3 py-2 bg-purple-50/40 border border-purple-200 focus:border-purple-500 focus:bg-white rounded-lg text-xs font-bold text-slate-900 outline-none transition-all"
+                  />
                 </div>
               )}
 
-              {/* Manufacturer Short Name / Code linked to ledger */}
-              <div>
-                <label className="block text-xs font-bold text-purple-900 mb-1">
-                  Manufacturer Short Name / Ledger Code
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. BLJ, JP, SHREE"
-                  value={mfgShortNameInput}
-                  onChange={(e) => setMfgShortNameInput(e.target.value)}
-                  className="w-full px-3 py-2 bg-purple-50/50 border border-purple-200 focus:border-purple-500 focus:bg-white rounded-lg text-xs font-bold text-purple-950 outline-none uppercase tracking-wider"
-                />
-                <p className="text-[10px] text-purple-600 font-medium mt-0.5">
-                  🏷️ Connected to Manufacturer Ledger & displayed on internal costing file copy.
-                </p>
+              {/* City (Blank Smart Combobox) & Short Code */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">
+                    Location / City
+                  </label>
+                  <input
+                    type="text"
+                    list="billform-mfg-city-suggestions"
+                    placeholder="Enter city (e.g., Surat, Mumbai, Delhi)"
+                    value={mfgCityInput}
+                    onChange={(e) => setMfgCityInput(e.target.value)}
+                    autoComplete="off"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-lg text-xs font-bold text-slate-900 outline-none"
+                  />
+                  <datalist id="billform-mfg-city-suggestions">
+                    {savedCityOptions.map((c) => (
+                      <option key={c} value={c} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-purple-900 mb-1">
+                    Short Name / Ledger Code
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. BLJ, JP, SHREE"
+                    value={mfgShortNameInput}
+                    onChange={(e) => setMfgShortNameInput(e.target.value.toUpperCase())}
+                    className="w-full px-3 py-2 bg-purple-50/50 border border-purple-200 focus:border-purple-500 focus:bg-white rounded-lg text-xs font-bold text-purple-950 outline-none uppercase tracking-wider"
+                  />
+                </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-800 mb-1">Manufacturer Payment Type</label>
-                <div className="flex gap-2">
+              {/* Vendor GSTIN & Phone */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">
+                    Vendor GSTIN
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={15}
+                    placeholder="15-character GSTIN"
+                    value={mfgGstinInput}
+                    onChange={(e) => setMfgGstinInput(e.target.value.toUpperCase())}
+                    className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-lg text-xs font-mono font-bold uppercase text-slate-900 outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">
+                    Vendor Phone
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="+91 98250 12345"
+                    value={mfgPhoneInput}
+                    onChange={(e) => setMfgPhoneInput(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-lg text-xs font-bold text-slate-900 outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Manufacturer Payment Type (Supports Single-Ledger Hybrid Vendors) */}
+              <div className="space-y-2.5 pt-1">
+                <label className="block text-xs font-bold text-slate-800">
+                  Manufacturer Payment Type
+                </label>
+                <div className="grid grid-cols-3 gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setMfgTaxType('gst')}
-                    className={`flex-1 py-1.5 text-xs font-bold rounded-lg border transition-all cursor-pointer flex items-center justify-center gap-1 ${
-                      mfgTaxType === 'gst'
-                        ? 'bg-emerald-700 text-white border-emerald-700'
-                        : 'bg-slate-50 text-slate-600 border-slate-200'
+                    onClick={() => {
+                      setMfgPaymentModeType('gst_bank');
+                      setMfgTaxType('gst');
+                    }}
+                    className={`py-2 px-1.5 text-[11px] font-bold rounded-lg border transition-all cursor-pointer flex items-center justify-center gap-1 text-center ${
+                      mfgPaymentModeType === 'gst_bank'
+                        ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
+                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                     }`}
                   >
-                    <Building2 className="w-3.5 h-3.5" /> GST Bank Account
+                    <Building2 className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">GST Bank</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => setMfgTaxType('non_gst')}
-                    className={`flex-1 py-1.5 text-xs font-bold rounded-lg border transition-all cursor-pointer flex items-center justify-center gap-1 ${
-                      mfgTaxType === 'non_gst'
-                        ? 'bg-purple-700 text-white border-purple-700'
-                        : 'bg-slate-50 text-slate-600 border-slate-200'
+                    onClick={() => {
+                      setMfgPaymentModeType('direct_qr');
+                      setMfgTaxType('non_gst');
+                    }}
+                    className={`py-2 px-1.5 text-[11px] font-bold rounded-lg border transition-all cursor-pointer flex items-center justify-center gap-1 text-center ${
+                      mfgPaymentModeType === 'direct_qr'
+                        ? 'bg-purple-700 text-white border-purple-700 shadow-xs'
+                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                     }`}
                   >
-                    <QrCode className="w-3.5 h-3.5" /> Direct QR / Cash
+                    <QrCode className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Direct QR / Cash</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMfgPaymentModeType('both');
+                    }}
+                    className={`py-2 px-1.5 text-[11px] font-bold rounded-lg border transition-all cursor-pointer flex items-center justify-center gap-1 text-center ${
+                      mfgPaymentModeType === 'both'
+                        ? 'bg-[#243333] text-white border-[#243333] shadow-xs'
+                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span className="truncate">Both (Hybrid / Mixed)</span>
+                  </button>
+                </div>
+
+                {/* Hybrid mode bill-level tax series toggle (keeps vendor in one single ledger) */}
+                {mfgPaymentModeType === 'both' && (
+                  <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-slate-700">
+                        This Bill Series:
+                      </span>
+                      <div className="inline-flex rounded-md border border-slate-200 overflow-hidden bg-white">
+                        <button
+                          type="button"
+                          onClick={() => setMfgTaxType('gst')}
+                          className={`px-2.5 py-1 text-[10px] font-bold cursor-pointer ${
+                            mfgTaxType === 'gst'
+                              ? 'bg-emerald-700 text-white'
+                              : 'text-slate-600 hover:bg-slate-100'
+                          }`}
+                        >
+                          GST (18%)
+                        </button>
+                        {isNonGstUnlocked && (
+                          <button
+                            type="button"
+                            onClick={() => setMfgTaxType('non_gst')}
+                            className={`px-2.5 py-1 text-[10px] font-bold cursor-pointer ${
+                              mfgTaxType === 'non_gst'
+                                ? 'bg-purple-700 text-white'
+                                : 'text-slate-600 hover:bg-slate-100'
+                            }`}
+                          >
+                            Non-GST / Cash
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <p className="text-[10px] text-slate-500">
+                      Single ledger stores both GST Bank & Direct QR/Cash details without duplicate vendor accounts.
+                    </p>
+                  </div>
+                )}
+
+                {/* Conditional / Dual Payment Detail Fields */}
+                <div className="space-y-2 pt-0.5">
+                  {(mfgPaymentModeType === 'gst_bank' || mfgPaymentModeType === 'both') && (
+                    <div className="p-2.5 bg-emerald-50/50 border border-emerald-200/80 rounded-lg space-y-2">
+                      <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-800">
+                        GST Bank Account (NEFT / RTGS Reconciliation)
+                      </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          placeholder="Account Number"
+                          value={mfgBankAccountInput}
+                          onChange={(e) => setMfgBankAccountInput(e.target.value)}
+                          className="w-full px-2.5 py-1.5 bg-white border border-emerald-200 focus:border-emerald-500 rounded-md text-xs font-mono font-semibold text-slate-900 outline-none"
+                        />
+                        <input
+                          type="text"
+                          placeholder="IFSC Code"
+                          value={mfgIfscInput}
+                          onChange={(e) => setMfgIfscInput(e.target.value.toUpperCase())}
+                          className="w-full px-2.5 py-1.5 bg-white border border-emerald-200 focus:border-emerald-500 rounded-md text-xs font-mono font-semibold uppercase text-slate-900 outline-none"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {(mfgPaymentModeType === 'direct_qr' || mfgPaymentModeType === 'both') && (
+                    <div className="p-2.5 bg-purple-50/50 border border-purple-200/80 rounded-lg space-y-1.5">
+                      <span className="block text-[10px] font-bold uppercase tracking-wider text-purple-800">
+                        UPI / Direct QR ID (Cash / QR Payments)
+                      </span>
+                      <input
+                        type="text"
+                        placeholder="e.g. vendor@upi or mobile number"
+                        value={mfgQrDetailInput}
+                        onChange={(e) => setMfgQrDetailInput(e.target.value)}
+                        className="w-full px-2.5 py-1.5 bg-white border border-purple-200 focus:border-purple-500 rounded-md text-xs font-semibold text-slate-900 outline-none"
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

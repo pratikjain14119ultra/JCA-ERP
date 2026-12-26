@@ -1388,25 +1388,46 @@ export default function App() {
 
       if (!isPlaceholderParty(savedBill.manufacturerId, savedBill.manufacturerName)) {
         const mfgLower = savedBill.manufacturerName.trim().toLowerCase();
-        const mfgExists = next.some(
+        const mfgIdx = next.findIndex(
           (p) =>
             p.id === savedBill.manufacturerId ||
             ((p.type === 'manufacturer' || p.type === 'both') && p.name.trim().toLowerCase() === mfgLower)
         );
-        if (!mfgExists) {
+        if (mfgIdx < 0) {
           next = [
             ...next,
             {
               id: savedBill.manufacturerId,
               name: savedBill.manufacturerName.trim(),
+              shortName: savedBill.manufacturerShortName || undefined,
               type: 'manufacturer',
               city: savedBill.manufacturerCity || '',
               phone: '',
               gstin: savedBill.manufacturerGstin,
+              bankAccount: savedBill.manufacturerBankAccount,
+              ifscCode: savedBill.manufacturerIfscCode,
+              qrCodeDetail: savedBill.manufacturerQrDetail,
+              paymentModeType:
+                savedBill.manufacturerPaymentModeType ||
+                (savedBill.manufacturerTaxType === 'non_gst' ? 'direct_qr' : 'gst_bank'),
               preferredPaymentMode: savedBill.manufacturerTaxType === 'non_gst' ? 'qr_code' : 'bank_transfer',
               taxPreference: savedBill.manufacturerTaxType,
             },
           ];
+        } else {
+          const existingMfg = next[mfgIdx];
+          const updatedMfg = {
+            ...existingMfg,
+            shortName: savedBill.manufacturerShortName || existingMfg.shortName,
+            city: savedBill.manufacturerCity || existingMfg.city,
+            gstin: savedBill.manufacturerGstin || existingMfg.gstin,
+            bankAccount: savedBill.manufacturerBankAccount || existingMfg.bankAccount,
+            ifscCode: savedBill.manufacturerIfscCode || existingMfg.ifscCode,
+            qrCodeDetail: savedBill.manufacturerQrDetail || existingMfg.qrCodeDetail,
+            paymentModeType: savedBill.manufacturerPaymentModeType || existingMfg.paymentModeType,
+          };
+          next = [...next];
+          next[mfgIdx] = updatedMfg;
         }
       }
 

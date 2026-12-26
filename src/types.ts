@@ -2,6 +2,8 @@ export type UnitType = 'kg' | 'pcs';
 
 export type TaxType = 'gst' | 'non_gst';
 
+export type ManufacturerPaymentModeType = 'gst_bank' | 'direct_qr' | 'both';
+
 export type PaymentMode = 'bank_transfer' | 'qr_code' | 'cash' | 'cheque';
 
 export type OrderStatus = 'pending' | 'in_production' | 'dispatched' | 'delivered' | 'completed' | 'cancelled';
@@ -120,6 +122,10 @@ export interface Bill {
   manufacturerCity?: string;
   manufacturerGstin?: string;
   manufacturerTaxType: TaxType; // GST (Bank) or Non-GST (Direct QR)
+  manufacturerPaymentModeType?: ManufacturerPaymentModeType; // 'gst_bank' | 'direct_qr' | 'both' (hybrid vendor)
+  manufacturerBankAccount?: string;
+  manufacturerIfscCode?: string;
+  manufacturerQrDetail?: string;
   
   // Line Items
   items: LineItem[];
@@ -187,6 +193,7 @@ export interface Party {
   qrCodeDetail?: string; // QR UPI ID or phone for Direct QR transfers
   preferredPaymentMode: PaymentMode;
   taxPreference: TaxType;
+  paymentModeType?: ManufacturerPaymentModeType; // For suppliers/vendors supporting GST Bank, Direct QR, or Both (Hybrid)
   
   // Financial & Artwork Metadata
   openingBalance?: number; // e.g. 15000

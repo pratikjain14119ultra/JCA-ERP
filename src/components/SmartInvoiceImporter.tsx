@@ -17,6 +17,7 @@ import {
 } from '../utils/DocumentBatchManager';
 import { calculateNextBillNumbers, formatCurrency } from '../utils/formatters';
 import { getStoredGoLiveDate, isDateBeforeGoLive, formatIsoToDDMMYYYY } from '../utils/goLiveUtils';
+import { getSavedCities, rememberCity } from '../utils/citySuggestions';
 import {
   COMPANY_STATE_CODE,
   INDIAN_STATE_CODES,
@@ -308,6 +309,8 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
     () => [...existingParties, ...sessionAddedParties],
     [existingParties, sessionAddedParties]
   );
+
+  const savedCityOptions = useMemo(() => getSavedCities(allParties), [allParties]);
 
   const allBills = useMemo(
     () => [...existingBills, ...sessionSavedBills],
@@ -912,6 +915,11 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
     );
     if (existingExact) return existingExact;
 
+    const trimmedCity = city.trim();
+    if (trimmedCity) {
+      rememberCity(trimmedCity);
+    }
+
     const newParty: Party = {
       id: `party_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       name: cleanName,
@@ -920,7 +928,7 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
       gstin: cleanGstin,
       stateCode: cleanState || undefined,
       address: address.trim(),
-      city: city.trim(),
+      city: trimmedCity,
       bankAccount: bankAccount.trim() || undefined,
       ifscCode: ifscCode.trim().toUpperCase() || undefined,
       preferredPaymentMode: taxPref === 'gst' ? 'bank_transfer' : 'cash',
@@ -2275,11 +2283,18 @@ export const SmartInvoiceImporter: React.FC<SmartInvoiceImporterProps> = ({
                       <label className="block text-[11px] text-slate-500 mb-1">City</label>
                       <input
                         type="text"
+                        list="smart-importer-city-suggestions"
                         value={partyCityInput}
                         onChange={(e) => setPartyCityInput(e.target.value)}
-                        placeholder="City"
+                        placeholder="Enter city (e.g., Surat, Mumbai, Delhi)"
+                        autoComplete="off"
                         className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#243333]"
                       />
+                      <datalist id="smart-importer-city-suggestions">
+                        {savedCityOptions.map((c) => (
+                          <option key={c} value={c} />
+                        ))}
+                      </datalist>
                     </div>
                     <div>
                       <label className="block text-[11px] text-slate-500 mb-1">Phone</label>
