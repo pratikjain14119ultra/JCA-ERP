@@ -114,17 +114,22 @@ export const UpdateStatusBar: React.FC<UpdateStatusBarProps> = ({ onNotify, clas
   const handleRestartToUpdate = async () => {
     if (onNotify) onNotify(`Restarting Jainam ERP to apply v${latestVersion}...`);
     if (window.electronAPI) {
+      if (window.electronAPI.quitAndInstall) {
+        try {
+          const res = await window.electronAPI.quitAndInstall();
+          if (res && res.success === false) {
+            if (onNotify) onNotify(`Update restart failed: ${res.error || 'Please try again.'}`);
+          }
+          return;
+        } catch (err: any) {
+          console.error('Electron quitAndInstall error:', err);
+          if (onNotify) onNotify(`Update restart error: ${err?.message || 'Please restart manually.'}`);
+          return;
+        }
+      }
       if (window.electronAPI.applyAppUpdate) {
         window.electronAPI.applyAppUpdate();
         return;
-      }
-      if (window.electronAPI.quitAndInstall) {
-        try {
-          await window.electronAPI.quitAndInstall();
-          return;
-        } catch (err) {
-          console.error('Electron quitAndInstall error:', err);
-        }
       }
     }
     VersionManager.applyWebPatch(latestVersion);

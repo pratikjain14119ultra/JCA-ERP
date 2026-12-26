@@ -5,6 +5,9 @@ const fsPromises = fs.promises;
 const writeFileAtomic = require('write-file-atomic');
 
 let mainWindow = null;
+let isQuittingForUpdate = false;
+let isUpdateDownloaded = false;
+let isDownloadInProgress = false;
 
 const USER_DATA_PATH = app.getPath('userData');
 const DB_PATH = path.join(USER_DATA_PATH, 'jainam_erp_db.json');
@@ -75,6 +78,10 @@ function createWindow() {
     return { action: 'allow' };
   });
 
+  mainWindow.on('close', () => {
+    if (isQuittingForUpdate) return;
+  });
+
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
@@ -88,7 +95,12 @@ app.whenReady().then(() => {
   });
 });
 
+app.on('before-quit', () => {
+  // Never block exit when restarting to apply an update
+});
+
 app.on('window-all-closed', () => {
+  if (isQuittingForUpdate) return;
   if (process.platform !== 'darwin') {
     app.quit();
   }
@@ -567,24 +579,81 @@ function normalizeReleaseNotes(rawNotes) {
   return ['System performance, stability, and zero data-loss updates.'];
 }
 
+function sendUpdateError(message) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('update-error', { message });
+  }
+}
+
+function performQuitAndInstall() {
+  if (!autoUpdater) {
+    app.relaunch();
+    app.exit(0);
+    return { success: true };
+  }
+
+  if (!isUpdateDownloaded) {
+    const msg = 'Update package is still finalizing download. Please wait a moment and click Restart again.';
+    console.warn('[ElectronMain] quitAndInstall requested before update-downloaded');
+    sendUpdateError(msg);
+    return { success: false, error: msg };
+  }
+
+  isQuittingForUpdate = true;
+  console.log('[ElectronMain] Quitting to install update (isSilent=false, isForceRunAfter=true)...');
+
+  setTimeout(() => {
+    try {
+      app.removeAllListeners('window-all-closed');
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (win && !win.isDestroyed()) {
+          win.removeAllListeners('close');
+          win.destroy();
+        }
+      }
+      autoUpdater.quitAndInstall(false, true);
+    } catch (err) {
+      isQuittingForUpdate = false;
+      const msg = err?.message || 'Failed to launch the update installer.';
+      console.error('[ElectronMain] autoUpdater.quitAndInstall error:', err);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        sendUpdateError(msg);
+      } else {
+        dialog.showErrorBox('Jainam ERP Update Error', msg);
+      }
+    }
+  }, 150);
+
+  return { success: true };
+}
+
 if (autoUpdater) {
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
 
   autoUpdater.on('update-available', (info) => {
+    isDownloadInProgress = true;
+    isUpdateDownloaded = false;
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('app-update-downloading', info);
       mainWindow.webContents.send('update-available', info);
     }
   });
 
+  autoUpdater.on('update-not-available', () => {
+    isDownloadInProgress = false;
+  });
+
   autoUpdater.on('download-progress', (progress) => {
+    isDownloadInProgress = true;
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('download-progress', progress);
     }
   });
 
   autoUpdater.on('update-downloaded', (info) => {
+    isDownloadInProgress = false;
+    isUpdateDownloaded = true;
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('app-update-ready', info);
       mainWindow.webContents.send('update-downloaded', info);
@@ -592,12 +661,9 @@ if (autoUpdater) {
   });
 
   autoUpdater.on('error', (err) => {
+    isDownloadInProgress = false;
     console.error('[ElectronMain] autoUpdater error:', err?.message || err);
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('update-error', {
-        message: err?.message || 'Unable to check or download software update.',
-      });
-    }
+    sendUpdateError(err?.message || 'Unable to check or download software update.');
   });
 
   // Background check 5-10 seconds after startup (7s) and 1-hour interval polling
@@ -612,12 +678,7 @@ if (autoUpdater) {
 
 // Stage 2 IPC Event to apply downloaded update and restart
 ipcMain.on('apply-app-update', () => {
-  if (autoUpdater) {
-    autoUpdater.quitAndInstall(false, true);
-  } else {
-    app.relaunch();
-    app.exit(0);
-  }
+  performQuitAndInstall();
 });
 
 ipcMain.handle('check-for-updates', async () => {
@@ -652,25 +713,26 @@ ipcMain.handle('check-for-updates', async () => {
 
 ipcMain.handle('download-update', async () => {
   if (autoUpdater) {
+    if (isUpdateDownloaded) {
+      return { success: true, message: 'Update is already downloaded and ready to install.' };
+    }
+    if (isDownloadInProgress) {
+      return { success: true, message: 'Update download is already in progress.' };
+    }
     try {
+      isDownloadInProgress = true;
       await autoUpdater.downloadUpdate();
       return { success: true, message: 'Update downloaded silently in background.' };
     } catch (e) {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('update-error', {
-          message: e?.message || 'Failed to download update package.',
-        });
-      }
-      return { success: false, error: e?.message || 'Failed to download update.' };
+      isDownloadInProgress = false;
+      const msg = e?.message || 'Failed to download update package.';
+      sendUpdateError(msg);
+      return { success: false, error: msg };
     }
   }
   return { success: false, error: 'Desktop auto-updater is not active in this runtime.' };
 });
 
 ipcMain.handle('quit-and-install', async () => {
-  if (autoUpdater) {
-    autoUpdater.quitAndInstall(false, true);
-    return { success: true };
-  }
-  return { success: false, error: 'Desktop auto-updater is not active in this runtime.' };
+  return performQuitAndInstall();
 });

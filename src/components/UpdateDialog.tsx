@@ -38,6 +38,8 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
   // Update flow stages: 'none' | 'notice_downloading' | 'ready_to_restart'
   const [updateStage, setUpdateStage] = useState<'none' | 'notice_downloading' | 'ready_to_restart'>('none');
   const [isDownloading, setIsDownloading] = useState<boolean>(false);
+  const [isRestarting, setIsRestarting] = useState<boolean>(false);
+  const [isUpdateReady, setIsUpdateReady] = useState<boolean>(false);
   const [downloadProgress, setDownloadProgress] = useState<number>(0);
   const [downloadSpeed, setDownloadSpeed] = useState<string>('Checking speed...');
   const [downloadedBytes, setDownloadedBytes] = useState<string>('Preparing package...');
@@ -74,8 +76,8 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
 
     if (pct >= 100) {
       setIsDownloading(false);
-      setAppReadOnlyMode(false);
-      setUpdateStage('ready_to_restart');
+      setDownloadedBytes('Finalizing installer...');
+      setDownloadSpeed('Verifying');
     }
   };
 
@@ -101,6 +103,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
         if (next >= 100) {
           clearFallbackTimer();
           setIsDownloading(false);
+          setIsUpdateReady(true);
           setDownloadedBytes('Ready to reload');
           setUpdateStage('ready_to_restart');
           setAppReadOnlyMode(false);
@@ -233,6 +236,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
           );
         }
         setIsDownloading(false);
+        setIsUpdateReady(true);
         setDownloadProgress(100);
         setUpdateStage('ready_to_restart');
         setAppReadOnlyMode(false);
@@ -250,6 +254,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
         const unsub = window.electronAPI.onUpdateError((err) => {
           clearFallbackTimer();
           setIsDownloading(false);
+          setIsRestarting(false);
           setAppReadOnlyMode(false);
           setUpdateStage('none');
           const msg = typeof err === 'string' ? err : err?.message || 'Update download failed.';
@@ -267,21 +272,30 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
   }, []);
 
   const handleRestartNow = async () => {
+    if (isRestarting) return;
+    setIsRestarting(true);
     const targetVersion = updateInfo?.latest?.version || CURRENT_APP_VERSION;
     if (onNotify) onNotify(`Restarting to apply Jainam ERP v${targetVersion}...`);
 
     if (window.electronAPI) {
+      if (window.electronAPI.quitAndInstall) {
+        try {
+          const res = await window.electronAPI.quitAndInstall();
+          if (res && res.success === false) {
+            setIsRestarting(false);
+            if (onNotify) onNotify(`Update restart failed: ${res.error || 'Please try again.'}`);
+          }
+          return;
+        } catch (err: any) {
+          setIsRestarting(false);
+          console.error('Electron quitAndInstall error:', err);
+          if (onNotify) onNotify(`Update restart error: ${err?.message || 'Please restart manually.'}`);
+          return;
+        }
+      }
       if (window.electronAPI.applyAppUpdate) {
         window.electronAPI.applyAppUpdate();
         return;
-      }
-      if (window.electronAPI.quitAndInstall) {
-        try {
-          await window.electronAPI.quitAndInstall();
-          return;
-        } catch (err) {
-          console.error('Electron quitAndInstall error, falling back to web patch:', err);
-        }
       }
     }
 
@@ -298,7 +312,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
   const handleLater = () => {
     setUpdateStage('none');
     setAppReadOnlyMode(false);
-    if (onNotify) onNotify('Update ready. You can restart anytime from top status bar.');
+    if (onNotify) onNotify('Update ready. You can restart anytime from the bottom-right notice.');
   };
 
   const currentVer = updateInfo?.current || CURRENT_APP_VERSION;
@@ -306,17 +320,30 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
 
   return (
     <>
-      {/* 1. TOP HEADER STATUS BADGE (WHEN UPDATE IS READY & USER CHOSE 'LATER') */}
+      {/* 1. BOTTOM-RIGHT FLOATING UPDATE BADGE (NEVER OBSTRUCTS TOP BAR) */}
       {updateInfo?.hasUpdate && updateStage === 'none' && (
-        <div className="fixed top-3 right-4 z-40 animate-fade-in font-sans">
+        <div className="fixed bottom-5 right-5 z-50 animate-fade-in font-sans">
           <button
             type="button"
-            onClick={() => setUpdateStage('ready_to_restart')}
-            className="flex items-center gap-2 px-3 py-1.5 bg-[#C87D4B] hover:bg-[#D48853] text-white font-bold text-xs rounded-lg shadow-lg border border-[#D8DCDD]/40 transition-all cursor-pointer"
-            title="Click to restart and apply downloaded software update"
+            onClick={() => setUpdateStage(isUpdateReady ? 'ready_to_restart' : 'notice_downloading')}
+            className="flex items-center gap-2 px-3.5 py-2 bg-[#C87D4B] hover:bg-[#D48853] text-white font-bold text-xs rounded-xl shadow-lg border border-white/25 transition-all cursor-pointer"
+            title={
+              isUpdateReady
+                ? 'Click to restart and apply downloaded software update'
+                : 'Click to view background update download progress'
+            }
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>Update v{latestVer} Ready • Restart App</span>
+            {isUpdateReady ? (
+              <>
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span>Update v{latestVer} Ready • Restart App</span>
+              </>
+            ) : (
+              <>
+                <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span>Downloading Update v{latestVer} ({downloadProgress}%)</span>
+              </>
+            )}
           </button>
         </div>
       )}
@@ -498,17 +525,28 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ onNotify }) => {
             <div className="bg-[#F4F6F6] px-6 py-4 border-t border-[#D8DCDD] space-y-2">
               <button
                 type="button"
+                disabled={isRestarting}
                 onClick={handleRestartNow}
-                className="w-full px-4 py-2.5 bg-[#C87D4B] hover:bg-[#D48853] text-white font-bold rounded-lg text-xs transition-all cursor-pointer flex items-center justify-center gap-2 shadow-sm"
+                className="w-full px-4 py-2.5 bg-[#C87D4B] hover:bg-[#D48853] disabled:opacity-75 disabled:cursor-wait text-white font-bold rounded-lg text-xs transition-all cursor-pointer flex items-center justify-center gap-2 shadow-sm"
               >
-                <span>Restart & Apply Update</span>
-                <ArrowRight className="w-3.5 h-3.5" />
+                {isRestarting ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>Restarting to install...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>Restart & Apply Update</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </>
+                )}
               </button>
 
               <button
                 type="button"
+                disabled={isRestarting}
                 onClick={handleLater}
-                className="w-full px-4 py-2 bg-white hover:bg-slate-100 border border-[#D8DCDD] text-[#243333] font-bold rounded-lg text-xs transition-colors cursor-pointer"
+                className="w-full px-4 py-2 bg-white hover:bg-slate-100 disabled:opacity-50 border border-[#D8DCDD] text-[#243333] font-bold rounded-lg text-xs transition-colors cursor-pointer"
               >
                 Later
               </button>
