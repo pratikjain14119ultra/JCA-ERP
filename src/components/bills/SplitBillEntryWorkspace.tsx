@@ -179,18 +179,18 @@ export const SplitBillEntryWorkspace: React.FC<SplitBillEntryWorkspaceProps> = (
 
   return (
     <div
-      className={`grid gap-3 ${
+      className={`grid gap-2.5 ${
         viewMode === 'split' ? 'grid-cols-1 xl:grid-cols-2' : 'grid-cols-1'
       }`}
     >
       {/* ==================== LEFT PANE: SALE (CUSTOMER) ==================== */}
       {showSalePane && (
-        <section className="bg-white border border-slate-200 rounded-2xl flex flex-col overflow-hidden shadow-2xs">
+        <section className="bg-white border border-slate-200 rounded-xl flex flex-col overflow-hidden shadow-2xs">
           {/* Pane Header */}
-          <div className="px-3.5 py-2.5 bg-[#243333] text-white flex items-center justify-between gap-2">
+          <div className="px-3 py-1.5 bg-[#243333] text-white flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <UserCheck className="w-4 h-4 text-emerald-300 shrink-0" />
-              <span className="text-xs font-black tracking-wide uppercase">
+              <UserCheck className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+              <span className="text-[11px] font-black tracking-wide uppercase">
                 Sale (Customer)
               </span>
             </div>
@@ -200,7 +200,7 @@ export const SplitBillEntryWorkspace: React.FC<SplitBillEntryWorkspaceProps> = (
                   key={m}
                   type="button"
                   onClick={() => setSalePaymentMode(m)}
-                  className={`px-2.5 py-0.5 text-[10px] font-bold uppercase rounded-md cursor-pointer transition-colors ${
+                  className={`px-2 py-0.5 text-[10px] font-bold uppercase rounded-md cursor-pointer transition-colors ${
                     salePaymentMode === m
                       ? 'bg-[#C87D4B] text-white'
                       : 'text-white/75 hover:text-white'
@@ -212,7 +212,7 @@ export const SplitBillEntryWorkspace: React.FC<SplitBillEntryWorkspaceProps> = (
             </div>
           </div>
 
-          <div className="p-3 space-y-3 flex-1 flex flex-col">
+          <div className="p-2.5 space-y-2 flex-1 flex flex-col">
             {/* Series Selector */}
             <div className="grid grid-cols-3 gap-1.5">
               {(['series_1', 'series_2', 'series_3'] as BillSeriesId[]).map((sId) => {
@@ -506,12 +506,12 @@ export const SplitBillEntryWorkspace: React.FC<SplitBillEntryWorkspaceProps> = (
 
       {/* ==================== RIGHT PANE: PURCHASE (VENDOR / MILL) ==================== */}
       {showPurchasePane && (
-        <section className="bg-white border border-slate-200 rounded-2xl flex flex-col overflow-hidden shadow-2xs">
+        <section className="bg-white border border-slate-200 rounded-xl flex flex-col overflow-hidden shadow-2xs">
           {/* Pane Header */}
-          <div className="px-3.5 py-2.5 bg-[#3B2F27] text-white flex items-center justify-between gap-2 flex-wrap">
+          <div className="px-3 py-1.5 bg-[#3B2F27] text-white flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
-              <Building2 className="w-4 h-4 text-[#E3A073] shrink-0" />
-              <span className="text-xs font-black tracking-wide uppercase">
+              <Building2 className="w-3.5 h-3.5 text-[#E3A073] shrink-0" />
+              <span className="text-[11px] font-black tracking-wide uppercase">
                 Purchase (Vendor / Mill)
               </span>
             </div>

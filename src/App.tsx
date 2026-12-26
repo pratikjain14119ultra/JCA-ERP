@@ -1461,7 +1461,7 @@ export default function App() {
     );
   };
 
-  // Delete Bill with Bi-Directional Inventory Stock Reversal & Cleanup
+  // Delete Bill with Bi-Directional Inventory Stock Reversal & Cascade Join-Table Link Cleanup
   const handleDeleteBill = (billId: string) => {
     const target = bills.find((b) => b.id === billId);
     saveAutoSnapshot(
@@ -1472,17 +1472,33 @@ export default function App() {
       applyBillOldStockDelta(target, 1, true);
     }
     setBills((prev) => prev.filter((b) => b.id !== billId));
+
+    // Cascade-clean M:N salePurchaseLinks referencing this bill (never delete counterpart bills)
+    const remainingLinks = salePurchaseLinks.filter(
+      (l) => l.saleId !== billId && l.purchaseId !== billId
+    );
+    const removedLinksCount = salePurchaseLinks.length - remainingLinks.length;
+    if (removedLinksCount > 0) {
+      setSalePurchaseLinks(remainingLinks);
+      saveSalePurchaseLinks(remainingLinks);
+    }
+
     if (selectedBill?.id === billId) {
       setSelectedBill(null);
     }
     if (target) {
-      recordOfflineAction('DELETE_BILL', `Deleted Bill #${target.billNumber} (Inventory & Ledgers synced)`);
+      recordOfflineAction('DELETE_BILL', `Deleted Bill #${target.billNumber} (Inventory, Links & Ledgers synced)`);
       recordAuditLog(
         'DELETE_BILL',
         'Bill',
-        `Deleted Bill #${target.billNumber} for ${target.customerName} (${formatCurrency(target.totalSaleAmount)})`,
+        `Deleted Bill #${target.billNumber} for ${target.customerName} (${formatCurrency(target.totalSaleAmount)})${removedLinksCount > 0 ? ` · Unlinked ${removedLinksCount} sale/purchase link(s)` : ''}`,
         billId,
-        { billNumber: target.billNumber, totalSaleAmount: target.totalSaleAmount, customerName: target.customerName },
+        {
+          billNumber: target.billNumber,
+          totalSaleAmount: target.totalSaleAmount,
+          customerName: target.customerName,
+          removedLinksCount,
+        },
         'Admin',
         'critical'
       );
@@ -1639,8 +1655,19 @@ export default function App() {
     const affectedBills = bills.filter((b) => billIds.includes(b.id));
     const totalAmount = affectedBills.reduce((acc, b) => acc + (b.totalSaleAmount || 0), 0);
 
-    setBills((prev) => prev.filter((b) => !billIds.includes(b.id)));
-    if (selectedBill && billIds.includes(selectedBill.id)) {
+    const idSet = new Set(billIds);
+    setBills((prev) => prev.filter((b) => !idSet.has(b.id)));
+
+    // Cascade-clean M:N salePurchaseLinks referencing any deleted bill
+    const remainingLinks = salePurchaseLinks.filter(
+      (l) => !idSet.has(l.saleId) && !idSet.has(l.purchaseId)
+    );
+    if (remainingLinks.length !== salePurchaseLinks.length) {
+      setSalePurchaseLinks(remainingLinks);
+      saveSalePurchaseLinks(remainingLinks);
+    }
+
+    if (selectedBill && idSet.has(selectedBill.id)) {
       setSelectedBill(null);
     }
 

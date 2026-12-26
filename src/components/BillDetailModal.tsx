@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import confetti from 'canvas-confetti';
 import { Bill, CustomerPayment, ManufacturerPayment, PaymentMode, BillQuickNote, PrintLogEntry, Party, OrderStatus, DocumentAttachment } from '../types';
 import { formatCurrency, formatDate, isOverdue } from '../utils/formatters';
-import { getEffectiveGstBreakdown } from '../utils/billingMath';
+import { computeProfitAndMargin, getEffectiveGstBreakdown } from '../utils/billingMath';
 import { generateBillInvoicePdf, shareBillInvoicePdf, generatePaymentReceiptPdf } from '../utils/pdfGenerator';
 import { getCustomerPrintPreference, saveCustomerPrintPreference } from '../utils/printPreferenceManager';
 import { usePrintSettings, getGlobalBankDetails } from '../hooks/usePrintSettings';
@@ -192,6 +192,14 @@ export const BillDetailModal: React.FC<Props> = ({
     });
   }, [bill?.items, itemSearchQuery]);
 
+  const effectiveProfit = useMemo(
+    () =>
+      bill
+        ? computeProfitAndMargin(bill)
+        : { taxableSale: 0, taxableCost: 0, netProfit: 0, profitMarginPercent: 0 },
+    [bill]
+  );
+
   const handleCopyBillNumber = async () => {
     if (!bill?.billNumber) return;
     try {
@@ -217,19 +225,25 @@ export const BillDetailModal: React.FC<Props> = ({
       ? bill.items.map((item, i) => `${i + 1}. ${item.description || item.productName || 'Item'} - ${item.quantity} ${item.unit || 'pcs'} @ ${formatCurrency(item.rate)} = ${formatCurrency(item.amount)}`).join('\n')
       : 'No items listed';
 
+    const saleSubtotal = bill.subtotalSale ?? bill.subTotal ?? 0;
+    const saleGst = bill.gstAmountSale ?? bill.taxAmount ?? 0;
+    const saleTotal = bill.totalSaleAmount ?? bill.grandTotal ?? 0;
+    const salePaid = bill.customerPaidAmount ?? bill.paidAmount ?? 0;
+    const saleDue = bill.customerBalanceDue ?? bill.balanceAmount ?? Math.max(0, saleTotal - salePaid);
+
     const textSummary = `📋 BILL SUMMARY: #${bill.billNumber}
 ----------------------------------
 Customer: ${bill.customerName}${bill.customerPhone ? ` (${bill.customerPhone})` : ''}
-Date: ${formatDate(bill.billDate)}
-Status: Order (${(bill.orderStatus || 'pending').toUpperCase()}) | Payment (${(bill.paymentStatus || 'unpaid').toUpperCase()})
+Date: ${formatDate(bill.date || bill.billDate)}
+Status: Order (${(bill.orderStatus || 'pending').toUpperCase()}) | Payment (${(bill.customerPaymentStatus || bill.paymentStatus || 'unpaid').toUpperCase()})
 ----------------------------------
 ITEMS:
 ${itemsList}
 ----------------------------------
-Subtotal: ${formatCurrency(bill.subTotal || 0)}
-${bill.taxAmount ? `Tax: ${formatCurrency(bill.taxAmount)}\n` : ''}${bill.discount ? `Discount: ${formatCurrency(bill.discount)}\n` : ''}Grand Total: ${formatCurrency(bill.grandTotal || 0)}
-Paid: ${formatCurrency(bill.paidAmount || 0)}
-Balance Due: ${formatCurrency(bill.balanceAmount || ((bill.grandTotal || 0) - (bill.paidAmount || 0)))}
+Subtotal: ${formatCurrency(saleSubtotal)}
+${saleGst ? `GST: ${formatCurrency(saleGst)}\n` : ''}${bill.discount ? `Discount: ${formatCurrency(bill.discount)}\n` : ''}Grand Total: ${formatCurrency(saleTotal)}
+Paid: ${formatCurrency(salePaid)}
+Balance Due: ${formatCurrency(bill.isHistorical ? 0 : saleDue)}
 ----------------------------------`;
 
     try {
@@ -1953,41 +1967,43 @@ _${localStorage.getItem('jainam_company_header_title') || 'Jainam ERP'}_`;
                 <span className="text-xs text-emerald-200 font-semibold uppercase tracking-wider">
                   Bill Profit & Loss Summary
                 </span>
-                <div className="text-lg font-bold text-white flex items-center gap-3">
-                  <span>Net Profit: {formatCurrency(bill.netProfit)}</span>
-                  <span className={`text-xs font-bold px-2.5 py-0.5 rounded-full ${
-                    bill.profitMarginPercent !== undefined && bill.profitMarginPercent < 5
+                <div className="text-lg font-bold text-white flex items-center gap-3 flex-wrap">
+                  <span className="tabular-nums whitespace-nowrap">
+                    Net Profit: {formatCurrency(effectiveProfit.netProfit)}
+                  </span>
+                  <span className={`text-xs font-bold px-2.5 py-0.5 rounded-full tabular-nums whitespace-nowrap ${
+                    effectiveProfit.profitMarginPercent < 5
                       ? 'bg-rose-500/30 text-rose-200 border border-rose-400/50'
                       : 'bg-emerald-400/20 text-emerald-200'
                   }`}>
-                    {bill.profitMarginPercent}% Margin
+                    {effectiveProfit.profitMarginPercent}% Margin
                   </span>
                 </div>
               </div>
             </div>
-            <div className="text-right text-xs text-emerald-100">
-              <div>Sale: {formatCurrency(bill.subtotalSale)}</div>
-              <div>Cost: {formatCurrency(bill.subtotalCost)}</div>
+            <div className="text-right text-xs text-emerald-100 tabular-nums whitespace-nowrap">
+              <div>Sale (Excl. GST): {formatCurrency(effectiveProfit.taxableSale)}</div>
+              <div>Cost (Excl. GST): {formatCurrency(effectiveProfit.taxableCost)}</div>
             </div>
           </div>
 
           {/* Visual Alert for Low Profit Margin (< 5%) */}
-          {bill.profitMarginPercent !== undefined && bill.profitMarginPercent < 5 && (
+          {effectiveProfit.taxableSale > 0 && effectiveProfit.profitMarginPercent < 5 && (
             <div className="p-3.5 bg-rose-50 border-2 border-rose-300 rounded-xl text-rose-950 flex items-start gap-3 shadow-xs animate-in fade-in">
               <div className="p-2 bg-rose-100 text-rose-700 rounded-lg shrink-0 mt-0.5">
                 <AlertCircle className="w-5 h-5 text-rose-600" />
               </div>
               <div className="flex-1 space-y-1">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <h4 className="text-xs font-black uppercase tracking-wider text-rose-900 flex items-center gap-1.5">
-                    <span>⚠️ Low Profit Margin Warning ({bill.profitMarginPercent}% &lt; 5%)</span>
+                    <span>⚠️ Low Profit Margin Warning ({effectiveProfit.profitMarginPercent}% &lt; 5%)</span>
                   </h4>
                   <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-rose-200 text-rose-900 uppercase">
                     Low Margin Order
                   </span>
                 </div>
                 <p className="text-xs text-rose-800 leading-relaxed font-medium">
-                  This bill's profit margin is currently <strong>{bill.profitMarginPercent}%</strong> (Net Profit: <strong>{formatCurrency(bill.netProfit)}</strong> on <strong>{formatCurrency(bill.subtotalSale)}</strong> sales), which is below the recommended minimum 5% threshold. Please review production costs, manufacturing rates, or negotiate higher unit prices with the customer.
+                  This bill's profit margin is currently <strong>{effectiveProfit.profitMarginPercent}%</strong> (Net Profit: <strong>{formatCurrency(effectiveProfit.netProfit)}</strong> on <strong>{formatCurrency(effectiveProfit.taxableSale)}</strong> pre-GST sales), which is below the recommended minimum 5% threshold. Please review production costs, manufacturing rates, or negotiate higher unit prices with the customer.
                 </p>
               </div>
             </div>
@@ -2888,6 +2904,7 @@ _${localStorage.getItem('jainam_company_header_title') || 'Jainam ERP'}_`;
           bill={bill}
           customerPrintPreference={customerPrintPreference}
           onClose={onClose}
+          onOpenDeleteConfirm={onDeleteBill ? () => setShowDeleteConfirm(true) : undefined}
           setIsA5PrintOpen={setIsA5PrintOpen}
           setShowWaModal={setShowWaModal}
         />
@@ -3902,7 +3919,10 @@ _${localStorage.getItem('jainam_company_header_title') || 'Jainam ERP'}_`;
                 </div>
               </div>
               <p className="text-xs text-slate-600 leading-relaxed bg-slate-50 p-3 rounded-xl border border-slate-200/70">
-                Are you sure you want to delete invoice <strong className="text-slate-900">#{bill.billNumber}</strong> for <strong className="text-slate-900">{bill.customerName}</strong> (<span className="font-bold text-slate-900">{formatCurrency(bill.grandTotal)}</span>)?
+                Are you sure you want to delete invoice <strong className="text-slate-900">#{bill.billNumber}</strong> for <strong className="text-slate-900">{bill.customerName}</strong> (<span className="font-bold text-slate-900 tabular-nums">{formatCurrency(bill.totalSaleAmount ?? bill.grandTotal ?? 0)}</span>)?
+                <span className="block mt-1.5 text-[11px] text-slate-500">
+                  Any linked sale/purchase join records will be unlinked automatically. Counterpart bills will not be deleted.
+                </span>
               </p>
               <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
                 <button

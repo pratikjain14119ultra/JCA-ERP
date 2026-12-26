@@ -3,7 +3,7 @@
   "description": "Enterprise Business & Manufacturing ERP by JCA Services",
   "author": "JCA Services <support@jcaservices.in>",
   "private": true,
-  "version": "2.6.0",
+  "version": "2.7.0",
   "type": "module",
   "main": "electron-main.cjs",
   "scripts": {

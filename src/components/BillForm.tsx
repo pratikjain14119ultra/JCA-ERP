@@ -963,10 +963,11 @@ export const BillForm: React.FC<Props> = ({
         ((initialRefBill.totalSaleAmount || 0) <= 0 && (initialRefBill.totalCostAmount || 0) > 0))
   );
 
-  // When editing an existing bill, ALWAYS use its saved series. For new sales bills, default to Series 3.
+  // When editing an existing bill, ALWAYS preserve its saved series & doc #.
+  // For new sales bills with Apply GST = ON, route to Series 1 (JP-2627-XXX).
   const initialSeries: BillSeriesId = initialRefBill
     ? getBillSeriesId(initialRefBill)
-    : 'series_3';
+    : 'series_1';
 
   const initialGstMeta = initialRefBill ? getEffectiveGstBreakdown(initialRefBill) : null;
   const initialGstEnabled = initialRefBill
@@ -2492,23 +2493,27 @@ export const BillForm: React.FC<Props> = ({
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.2 }}
-      className="fixed inset-0 z-50 flex items-start justify-center bg-stone-900/40 backdrop-blur-xs px-4 py-6 sm:py-8 overflow-y-auto"
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-stone-900/45 backdrop-blur-xs ${
+        billViewMode === 'split' ? 'p-1.5 sm:p-2.5 overflow-hidden' : 'items-start px-4 py-6 sm:py-8 overflow-y-auto'
+      }`}
     >
       <motion.div
-        initial={{ opacity: 0, scale: 0.95, y: 15 }}
+        initial={{ opacity: 0, scale: 0.97, y: 10 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.95, y: 15 }}
-        transition={{ duration: 0.25, ease: 'easeOut' }}
-        className={`bg-[#FAF8F5] rounded-2xl shadow-2xl w-full p-4 sm:p-5 text-stone-800 border border-[#DFD8CC] mb-8 transition-all ${
-          billViewMode === 'split' ? 'max-w-[1440px]' : 'max-w-5xl'
+        exit={{ opacity: 0, scale: 0.97, y: 10 }}
+        transition={{ duration: 0.2, ease: 'easeOut' }}
+        className={`bg-[#FAF8F5] rounded-2xl shadow-2xl text-stone-800 border border-[#DFD8CC] transition-all flex flex-col ${
+          billViewMode === 'split'
+            ? 'w-[98vw] max-w-[98vw] h-[96vh] p-2.5 sm:p-3.5 overflow-hidden'
+            : 'w-full max-w-5xl p-4 sm:p-5 mb-8'
         }`}
       >
         {/* Header */}
-        <div className="flex items-center justify-between pb-4 border-b border-[#DFD8CC]">
+        <div className={`flex items-center justify-between border-b border-[#DFD8CC] shrink-0 ${billViewMode === 'split' ? 'pb-2' : 'pb-4'}`}>
           <div>
             <div className="flex items-center gap-2">
-              <h2 className="text-xl font-bold text-stone-900">
-                {isEditing ? `✏️ Edit Bill Details (#${billNumber})` : '+ Create Bill & Manufacturer Costing'}
+              <h2 className={`${billViewMode === 'split' ? 'text-base sm:text-lg' : 'text-xl'} font-bold text-stone-900`}>
+                {isEditing ? `Edit Bill Details (#${billNumber})` : '+ Create Bill & Manufacturer Costing'}
               </h2>
               {(draftSavedNotice || sessionAutosavedNotice) && (
                 <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200 animate-fade-in">
@@ -2558,21 +2563,21 @@ export const BillForm: React.FC<Props> = ({
         </div>
 
         {/* Top Split / Sale Only / Purchase Only View Toggle Bar */}
-        <div className="pt-3 pb-1 flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex items-center gap-1 p-1 bg-stone-200/80 border border-[#DFD8CC] rounded-xl">
+        <div className={`${billViewMode === 'split' ? 'pt-2 pb-1' : 'pt-3 pb-1'} flex flex-wrap items-center justify-between gap-2 shrink-0`}>
+          <div className="inline-flex items-center gap-1 p-0.5 bg-stone-200/80 border border-[#DFD8CC] rounded-xl">
             {(
               [
                 { id: 'split', label: 'Split View (50/50)' },
                 { id: 'sale_only', label: 'Sale Only' },
                 { id: 'purchase_only', label: 'Purchase Only' },
-                { id: 'classic', label: 'Classic Full (Attachments / AI)' },
+                { id: 'classic', label: 'Classic Full' },
               ] as const
             ).map((opt) => (
               <button
                 key={opt.id}
                 type="button"
                 onClick={() => setBillViewMode(opt.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
                   billViewMode === opt.id
                     ? 'bg-[#243333] text-white shadow-xs'
                     : 'text-stone-700 hover:bg-white/80'
@@ -2589,7 +2594,7 @@ export const BillForm: React.FC<Props> = ({
         </div>
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="py-3 space-y-4">
+        <form onSubmit={handleSubmit} className={`${billViewMode === 'split' ? 'py-2 flex-1 min-h-0 overflow-y-auto pr-0.5' : 'py-3'} space-y-3`}>
           {/* Draft Restoration Offer Banner */}
           {hasDraftAvailable && (
             <div className="bg-amber-50 border border-amber-200 text-amber-900 p-3.5 rounded-xl flex items-center justify-between gap-3 text-xs shadow-2xs">

@@ -14,7 +14,10 @@ export interface VersionInfo {
   forceUpdate?: boolean;
 }
 
-export const CURRENT_APP_VERSION = '2.6.0';
+declare const __APP_VERSION__: string;
+
+export const CURRENT_APP_VERSION =
+  typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__ ? __APP_VERSION__ : '2.7.0';
 export const DEFAULT_MANIFEST_URL = 'https://api.github.com/repos/pratikjain14119ultra/JCA-ERP/releases/latest';
 export const GITHUB_RELEASES_PAGE_URL = 'https://github.com/pratikjain14119ultra/JCA-ERP/releases/latest';
 

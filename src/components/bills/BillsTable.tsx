@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { AlertTriangle, ArrowRight, Building2, Camera, CheckSquare, Clock, Copy, Crown, Download, Eye, ListPlus, Mail, MessageSquare, Pencil, Printer, QrCode, RotateCcw, Sparkles, Tag, Trash2, TrendingUp, Truck, Zap } from 'lucide-react';
 import { formatCurrency, formatDate, getDaysOverdue, isOverdue } from '../../utils/formatters';
 import { isSeries2EstimateBill } from '../../utils/seriesNumbering';
@@ -35,6 +35,8 @@ export interface BillsTableProps {
 }
 
 export const BillsTable: React.FC<BillsTableProps> = ({ agingBasis, approachingDueBillsList, filteredBills, handleQuickPay, handleSelectAllOverdue, highValueThreshold, isAllSelected, isSomeSelected, onDeleteBill, onDuplicateBill, onEditBill, onOpenBulkWhatsApp, onOpenRecentActions, onOpenTransportCopy, onSelectBill, overdueBillsInView, overdueBillsList, selectedBillIds, setPaymentStatusFilter, setSelectedBillForEmail, setSelectedBillForPrint, setSelectedBillForReminder, setSelectedBillIds, toggleSelectAll, toggleSelectBill, totalApproachingDueAmount, totalOverdueAmount }) => {
+  const [pendingDeleteBill, setPendingDeleteBill] = useState<any | null>(null);
+
   return (
     <>
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
@@ -611,13 +613,10 @@ export const BillsTable: React.FC<BillsTableProps> = ({ agingBasis, approachingD
                             <ListPlus className="w-4 h-4" />
                           </button>
                           <button
-                            onClick={() => {
-                              if (confirm(`Are you sure you want to delete bill ${bill.billNumber}?`)) {
-                                onDeleteBill(bill.id);
-                              }
-                            }}
+                            type="button"
+                            onClick={() => setPendingDeleteBill(bill)}
                             className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
-                            title="Delete Bill"
+                            title={`Delete Invoice #${bill.billNumber}`}
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -631,6 +630,64 @@ export const BillsTable: React.FC<BillsTableProps> = ({ agingBasis, approachingD
           </table>
         </div>
       </div>
+
+      {/* Styled Delete Invoice Confirmation Modal */}
+      {pendingDeleteBill && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/45 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-bill-dialog-title"
+        >
+          <div className="bg-[#FAF8F5] rounded-2xl shadow-2xl border border-[#DFD8CC] p-6 max-w-md w-full space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="p-3 bg-rose-100 rounded-2xl shrink-0">
+                <Trash2 className="w-5 h-5 text-rose-600" />
+              </div>
+              <div>
+                <h3 id="delete-bill-dialog-title" className="text-base font-extrabold text-slate-900">
+                  Delete Invoice #{pendingDeleteBill.billNumber}?
+                </h3>
+                <p className="text-xs text-slate-500 font-medium">
+                  This action cannot be undone.
+                </p>
+              </div>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed bg-white p-3 rounded-xl border border-slate-200">
+              Delete invoice <strong className="font-mono text-slate-900">#{pendingDeleteBill.billNumber}</strong> for{' '}
+              <strong className="text-slate-900">{pendingDeleteBill.customerName || pendingDeleteBill.manufacturerName || 'Party'}</strong> (
+              <strong className="text-slate-900 tabular-nums">
+                {formatCurrency(pendingDeleteBill.totalSaleAmount || pendingDeleteBill.totalCostAmount || 0)}
+              </strong>
+              )?
+              <span className="block mt-1.5 text-[11px] text-slate-500">
+                Any linked sale/purchase join rows will be removed automatically without deleting counterpart bills.
+              </span>
+            </p>
+            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-200/80">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteBill(null)}
+                className="px-4 py-2 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const idToDelete = pendingDeleteBill.id;
+                  setPendingDeleteBill(null);
+                  onDeleteBill(idToDelete);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-extrabold text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition-colors cursor-pointer shadow-xs"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete Invoice</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 };

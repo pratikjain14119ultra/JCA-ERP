@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { Bill, Party, OrderStatus, InventoryItem, RecurringBill, Expense } from '../types';
 import { formatCurrency, formatDate, getDaysOverdue, isOverdue, isNonGstVaultBill } from '../utils/formatters';
+import { computeProfitAndMargin } from '../utils/billingMath';
 import {
   Plus,
   Upload,
@@ -97,6 +98,8 @@ export const Dashboard: React.FC<Props> = ({
   const metrics = useMemo(() => {
     let totalSales = 0;
     let totalCost = 0;
+    let taxableSales = 0;
+    let taxableCost = 0;
     let totalReceivables = 0;
     let totalPayables = 0;
     let overdueCount = 0;
@@ -113,8 +116,11 @@ export const Dashboard: React.FC<Props> = ({
       // Historical backfill bills do not affect live financial KPIs or party dues
       if (b.isHistorical) continue;
 
+      const profitStats = computeProfitAndMargin(b);
       totalSales += Number(b.totalSaleAmount || 0);
       totalCost += Number(b.totalCostAmount || 0);
+      taxableSales += profitStats.taxableSale;
+      taxableCost += profitStats.taxableCost;
       const recv = Number(b.customerBalanceDue || 0);
       const pay = Number(b.manufacturerBalanceDue || 0);
       totalReceivables += recv;
@@ -127,9 +133,10 @@ export const Dashboard: React.FC<Props> = ({
     }
 
     const totalExpenses = expenses.reduce((sum, e) => sum + Number(e.amount || 0), 0);
-    const grossMargin = totalSales - totalCost;
+    // Strict SSOT: Gross Margin = Pre-GST Taxable Sale - Pre-GST Taxable Cost (never distorted by GST/ITC)
+    const grossMargin = taxableSales - taxableCost;
     const netProfit = grossMargin - totalExpenses;
-    const marginPercent = totalSales > 0 ? (grossMargin / totalSales) * 100 : 0;
+    const marginPercent = taxableSales > 0 ? (grossMargin / taxableSales) * 100 : 0;
 
     return {
       totalSales,
@@ -543,7 +550,7 @@ export const Dashboard: React.FC<Props> = ({
                         ? getDaysOverdue(bill.dueDate)
                         : 0;
                     const vaultFlag = isVaultBill(bill);
-                    const margin = Number(bill.netProfit ?? (bill.totalSaleAmount || 0) - (bill.totalCostAmount || 0));
+                    const margin = computeProfitAndMargin(bill).netProfit;
 
                     return (
                       <tr

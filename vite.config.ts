@@ -1,13 +1,19 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
 import { defineConfig } from 'vite';
+
+const pkgJson = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8'));
 
 export default defineConfig(({ command }) => {
   const isDisableHmr = process.env.DISABLE_HMR === 'true';
   const isBuild = command === 'build';
 
   return {
+    define: {
+      __APP_VERSION__: JSON.stringify(pkgJson.version),
+    },
     // Local Electron file:// and desktop NSIS asset resolution
     base: isBuild ? './' : '/',
     publicDir: path.resolve(__dirname, 'public'),
